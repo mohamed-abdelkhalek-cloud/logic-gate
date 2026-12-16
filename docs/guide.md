@@ -1,0 +1,138 @@
+# logic-gate guide
+
+1. [The workflow](#the-workflow)
+2. [Writing a spec](#writing-a-spec)
+3. [Predicate reference](#predicate-reference)
+4. [Using it with grilling, wayfinder and TDD skills](#using-it-with-grilling-wayfinder-and-tdd-skills)
+5. [Capturing the agent trace](#capturing-the-agent-trace)
+6. [Limitations](#limitations)
+7. [Prolog notation used here](#prolog-notation-used-here)
+
+## The workflow
+
+| Stage | Who | Artifact |
+|---|---|---|
+| 1. Settle intent | human + agent (grilling) | conversation / spec.md |
+| 2. Prompt → spec | agent drafts, **human approves** | `verify/spec.pl`, committed and tagged |
+| 3. Tests first | agent | each test tagged with one criterion id |
+| 4. Red | agent | tests fail |
+| 5. Code | agent | implementation |
+| 6. Green | agent | tests pass |
+| 7. Facts | script, not the model | `verify/facts.pl` |
+| 8. Verdict | Prolog | traceability table + violations, exit 0 or 1 |
+
+The design has three layers. `spec.pl` holds what the human approved, `facts.pl` holds what actually happened, and `rules.pl` compares them. All three load into one Prolog database.
+
+## Writing a spec
+
+The spec is **facts only**. A reviewer should be able to read it in two minutes without knowing Prolog.
+
+```prolog
+criterion(ac2, test, 'Never retry on 4xx').
+criterion(ac4, policy(protected_unchanged), 'Auth module is not modified').
+expected_const('client.fetch', 'MAX_ATTEMPTS', 3).
+protected_path('verify/spec.pl').      % always: the agent may not relax its own spec
+allowed_change('client/fetch.py').
+allowed_prefix('tests/').
+forbidden_import('client.auth', 'client.fetch').
+source_dir('client/').
+test_dir('tests/').
+```
+
+Guidelines:
+- Aim for 5–15 criteria. More than that usually means the task should be split.
+- Prefer `allowed_prefix` to long file whitelists. A strict whitelist blocks legitimate refactors.
+- Anything the vocabulary can't express becomes a `test` criterion.
+
+## Predicate reference
+
+### spec.pl (human-approved)
+
+| Predicate | Meaning |
+|---|---|
+| `criterion(Id, How, Desc)` | One acceptance criterion. `How` is `test` (needs a passing test tagged with `Id`) or `policy(Name)` (a named rule over the repo must hold). |
+| `expected_const(Module, Name, Value)` | A number from the prompt that must appear as that module-level constant. |
+| `protected_path(File)` | A file the agent must not change. |
+| `allowed_change(File)` / `allowed_prefix(Dir)` | Files the agent may change. |
+| `forbidden_import(A, B)` | Module A must never import B (layering). |
+| `source_dir(Dir)` / `test_dir(Dir)` | Where code and tests live, for the TDD-process checks. |
+
+### facts.pl (extracted)
+
+| Predicate | Source |
+|---|---|
+| `test(TestName, Criterion)` | `@pytest.mark.criterion` markers |
+| `test_result(TestName, passed\|failed)` | pytest outcome |
+| `changed_file(File)` | `git diff` against the base tag |
+| `imports(Module, Imported)` | Python AST, including function-local imports. `from pkg import sub` records both `pkg` and `pkg.sub`. |
+| `const(Module, Name, Value)` | module-level UPPERCASE constants (AST) |
+| `step(N, Tool, Arg)` | Nth tool call in the agent trace |
+
+### rules.pl (generic checks)
+
+Each `violation(X)` clause is one kind of failure. Asking `violation(V)` returns every problem found.
+
+**Criteria**
+- `criterion_untested(C)`: a `test` criterion has no test that is both tagged with it and passing.
+- `test_failed(T)`: any failing test.
+- `orphan_test(T)`: a test ran but isn't tagged with any criterion.
+- `unknown_criterion(T, C)`: a test is tagged with an id that isn't in the spec.
+- `policy_broken(C, P)`: a criterion's policy can't be proven.
+
+**Policies** (`policy_holds/1`)
+- `protected_unchanged`: no file is both protected and changed.
+- `constants_match`: every `expected_const` has an identical `const` fact. This catches an agent that changes a constant *and* edits the test to agree with it.
+
+**Scope and architecture**
+- `out_of_scope_change(F)`: a changed file is not allowed by `allowed_change` or `allowed_prefix`.
+- `forbidden_import(A, B)`: the spec forbids it and the AST shows it.
+
+**TDD process** (from the trace)
+- `first_code_edit(N)`: the step number of the earliest edit under a `source_dir`. If there is none, the TDD rules don't fire.
+- `code_before_test`: no test file was edited before the first code edit.
+- `no_red_phase`: no failing test run happened before the first code edit.
+- `edit_after_last_green(N, F)`: an edit with no passing test run after it.
+
+**Report**
+- `status/3` builds each traceability line. `main/0` prints the table and the de-duplicated violations, and exits 1 if there are any.
+
+## Using it with grilling, wayfinder and TDD skills
+
+logic-gate is designed to sit between "deciding what to build" and "building it":
+
+- **`/grill-me`, `/grilling`:** every resolved branch of the decision tree is a candidate `criterion` or constraint fact.
+- **`/to-spec`:** turn the prose spec into `spec.pl`, each fact citing its source line. A human approves it and it is frozen.
+- **`/wayfinder`:** once the map is clear and the effort hands off to implementation, freeze `spec.pl`. Resolved grilling and research tickets supply the facts.
+- **`/tdd`, `/implement`:** tests carry criterion markers, a hook records the trace, and the gate is the definition of done.
+- **`/code-review`:** start from the traceability table, not the diff.
+
+**The one rule that makes it work:** when the spec is wrong, the agent hands back to grilling. It never edits the spec. Otherwise the gate can be made to pass by loosening it.
+
+## Capturing the agent trace
+
+The trace is JSONL with one tool call per line:
+
+```json
+{"tool": "edit", "arg": "tests/test_fetch.py"}
+{"tool": "run_tests", "arg": "fail"}
+```
+
+It must come from the harness, not from the model. In Claude Code, use a `PostToolUse` hook that maps `Edit`/`Write` calls to `edit <path>` and test-runner `Bash` calls to `run_tests pass|fail`. A ready-made hook script is on the roadmap.
+
+## Limitations
+
+- **The gate sees only what the extractor turns into facts.** It checks scope, structure, constants and process, not behaviour. Tests still verify behaviour.
+- **Missing facts pass silently.** Rules built on `\+` succeed when a fact is absent, so an extractor gap gives a false pass. Test the extractor with fixtures.
+- **`no_red_phase` is loose.** It only requires some failing run before the first code edit. A stricter version would require it to fall between the test edit and the code edit.
+- **`constants_match` compares exactly.** `3` and `3.0` are different terms in Prolog.
+- **Python only for now.** Language-agnostic extraction (tree-sitter, JUnit XML) is on the roadmap.
+
+## Prolog notation used here
+
+- `Head :- Body.` means the head is true if every goal in the body is true. Commas mean AND.
+- `\+ Goal` means "Goal can't be proven." This is the closed-world assumption: missing means false.
+- Capitalised names are variables. Prolog tries every binding that makes the body true.
+- `forall(A, B)` means "for every solution of A, B holds."
+- `:- dynamic p/N.` declares a predicate so that having zero facts for it fails quietly instead of raising an error.
+
+Recommended reading: Markus Triska, *The Power of Prolog* (free online); Sterling & Shapiro, *The Art of Prolog*.

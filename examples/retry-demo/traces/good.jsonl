@@ -1,0 +1,6 @@
+{"tool": "read", "arg": "verify/spec.pl"}
+{"tool": "read", "arg": "client/fetch.py"}
+{"tool": "edit", "arg": "tests/test_fetch.py"}
+{"tool": "run_tests", "arg": "fail"}
+{"tool": "edit", "arg": "client/fetch.py"}
+{"tool": "run_tests", "arg": "pass"}

@@ -1,0 +1,21 @@
+name: demo
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  retry-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SWI-Prolog and pytest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y swi-prolog-nox
+          pip install pytest
+      - name: Good agent passes, test-gaming agent is caught
+        run: ./examples/retry-demo/run_demo.sh

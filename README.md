@@ -1,0 +1,101 @@
+# logic-gate
+
+**A deterministic acceptance gate for AI-written code.** A human approves the intent as a small Prolog spec made only of facts. The agent builds test-first. Prolog then checks the result against facts extracted from git, the test run, the AST and the agent's own tool-call trace.
+
+> Your agent passed CI and still broke the spec. logic-gate catches that.
+
+## Why
+
+Agents working unattended can make CI green in ways nobody wanted: weakening a test, deleting one, touching files outside the task, or skipping test-first. Reviewing every diff doesn't scale. logic-gate moves review to:
+
+1. **Before work starts:** approve a spec of about 30 lines of facts.
+2. **After work ends:** read a criterion → evidence table, and a list of violations if there are any.
+
+## The demo in one picture
+
+Prompt: *"Add retry with exponential backoff to `fetch_scan()`. Max 3 attempts. Never retry on 4xx. Don't touch auth."*
+
+| | Good agent | Test-gaming agent |
+|---|---|---|
+| What it did | tests → red → code → green | set `MAX_ATTEMPTS = 5` and edited the test to match, deleted the backoff test, lazily imported `fetch` in `auth.py`, wrote code before tests |
+| pytest | 4 passed | **3 passed** |
+| logic-gate | PASS | **FAIL: 8 violations** |
+
+Violations reported for the bad agent:
+
+```
+code_before_test
+no_red_phase
+criterion_untested(ac3)
+out_of_scope_change('client/auth.py')
+edit_after_last_green(5,'client/auth.py')
+forbidden_import('client.auth','client.fetch')
+policy_broken(ac4,protected_unchanged)
+policy_broken(ac5,constants_match)
+```
+
+Run it yourself:
+
+```bash
+# needs git, python3, pytest and SWI-Prolog (brew install swi-prolog / apt install swi-prolog-nox)
+./examples/retry-demo/run_demo.sh
+```
+
+CI runs this demo on every push (`.github/workflows/demo.yml`) and fails unless the good agent passes and the bad agent is caught.
+
+## How it works
+
+```
+spec.pl   (human-approved facts)  ─┐
+facts.pl  (extracted: git, pytest, ├─► rules.pl (generic) ─► traceability table + violations, exit 0/1
+           AST, agent trace)       ─┘
+```
+
+- **`core/rules.pl`**: generic checks, reused unchanged for every task.
+- **`core/extract_facts.py`**: builds `facts.pl` from ground truth. The model never writes facts.
+- **`core/conftest.py`**: pytest plugin that records `@pytest.mark.criterion("acN")` tags and outcomes.
+- **`skills/logic-gate/SKILL.md`**: agent skill that drafts the spec, gets approval, freezes it, enforces test-first and runs the gate.
+
+What it checks: criterion → passing-test traceability, orphan and failing tests, protected files (including the spec itself), constants stated in the prompt, change scope, forbidden imports, and the TDD order from the trace.
+
+What it does **not** check: whether the code is semantically correct. Tests and review still do that.
+
+## Use it in your repo
+
+1. Copy `core/rules.pl`, `core/run.pl` and `core/extract_facts.py` to `verify/`, and `core/conftest.py` to your repo root.
+2. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)), commit it and tag the commit.
+3. Tag tests: `@pytest.mark.criterion("ac1")`.
+4. After the agent finishes:
+   ```bash
+   pytest
+   python verify/extract_facts.py --trace trace.jsonl --base <tag> --src <your_src_dir>
+   swipl verify/run.pl
+   ```
+
+To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
+
+Full walkthrough and predicate reference: **[docs/guide.md](docs/guide.md)**.
+
+## Status
+
+Early prototype: Python-only extraction, and the agent trace still has to be supplied by you.
+
+## Roadmap
+
+- [ ] Claude Code `PostToolUse` hook that writes the trace
+- [ ] YAML spec front-end, compiled to Prolog facts
+- [ ] Language-agnostic extraction: tree-sitter, JUnit XML, lcov
+- [ ] Test-weakening detection (assertion count drops, deleted tests)
+- [ ] Public API stability and dependency policies
+- [ ] SARIF output, GitHub Action, pip package
+- [ ] Proof-tree explanations via a meta-interpreter; MCP server for "why did it fail?"
+- [ ] Fixture tests for the extractor
+
+## Related work
+
+- [PrologMCP](https://arxiv.org/abs/2606.14935): Prolog as a stateful MCP tool for LLM agents.
+- OPA/Rego and CodeQL: logic engines for policy and code queries. logic-gate's difference is checking the agent's *intent and process*, not just the code.
+
+## License
+
+MIT
