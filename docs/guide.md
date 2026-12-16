@@ -63,10 +63,10 @@ Guidelines:
 |---|---|
 | `test(TestName, Criterion)` | `@pytest.mark.criterion` markers |
 | `test_result(TestName, passed\|failed)` | pytest outcome |
-| `changed_file(File)` | `git diff` against the base tag |
+| `changed_file(File)` | `git diff --no-renames` against the base, plus untracked files, minus files unchanged since freeze. Read-only: never stages. |
 | `imports(Module, Imported)` | Python AST, including function-local imports. `from pkg import sub` records both `pkg` and `pkg.sub`. |
 | `const(Module, Name, Value)` | module-level UPPERCASE constants (AST) |
-| `step(N, Tool, Arg)` | Nth tool call in the agent trace |
+| `step(N, Tool, Arg)` | Nth trace step: `edit` (hook) or `run_tests` (pytest) |
 
 ### rules.pl (generic checks)
 
@@ -88,7 +88,7 @@ Each `violation(X)` clause is one kind of failure. Asking `violation(V)` returns
 - `forbidden_import(A, B)`: the spec forbids it and the AST shows it.
 
 **TDD process** (from the trace)
-- `first_code_edit(N)`: the step number of the earliest edit under a `source_dir`. If there is none, the TDD rules don't fire.
+- `first_code_edit(N)`: the step number of the earliest edit under a `source_dir` that is not under a `test_dir` (tests may sit inside a package). If there is none, the TDD rules don't fire.
 - `code_before_test`: no test file was edited before the first code edit.
 - `no_red_phase`: no failing test run happened before the first code edit.
 - `edit_after_last_green(N, F)`: an edit with no passing test run after it.
@@ -117,7 +117,29 @@ The trace is JSONL with one tool call per line:
 {"tool": "run_tests", "arg": "fail"}
 ```
 
-It must come from the harness, not from the model. In Claude Code, use a `PostToolUse` hook that maps `Edit`/`Write` calls to `edit <path>` and test-runner `Bash` calls to `run_tests pass|fail`. A ready-made hook script is on the roadmap.
+It must come from the harness, not from the model. Two writers append to `<git-dir>/logic-gate/<slug>/trace.jsonl` once `verify/freeze.py <slug>` has marked a task active:
+
+- **`core/trace_hook.py`** (Claude Code hook) appends one `edit` step per file whose content changed since the last record. It compares content snapshots of the work tree, so it catches edits made by any tool, including `sed -i` in a Bash call.
+- **`core/conftest.py`** appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green, and a test run started by a human counts too. Edits made before the run in the same shell command are appended first.
+
+Register the hook from the logic-gate checkout, not from a copy inside the gated repo, in `~/.claude/settings.json`:
+
+```json
+"hooks": {
+  "PostToolUse":        [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/core/trace_hook.py"}]}],
+  "PostToolUseFailure": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/core/trace_hook.py"}]}]
+}
+```
+
+The hook does nothing in a work tree with no active task. `PostToolUseFailure` matters because a Bash command that exits non-zero can still have changed files.
+
+The trace lives under the git dir, so it is out of the work tree and out of `git status`. An agent with shell access could still write there. The gate trusts the hook, not the agent, and the skill forbids touching `.git/logic-gate/`.
+
+### Local mode
+
+`scripts/install-local.sh <repo>` installs everything without committing it: `core/` goes to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. `freeze.py` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
 
 ## Limitations
 
