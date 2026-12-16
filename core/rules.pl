@@ -42,7 +42,7 @@ violation(forbidden_import(A, B)) :-
     imports(A, B).
 
 %% ---------- TDD process, checked against the agent's tool-call trace ----------
-code_file(F) :- source_dir(D), sub_atom(F, 0, _, _, D).
+code_file(F) :- source_dir(D), sub_atom(F, 0, _, _, D), \+ test_file(F).  % tests may sit inside a package
 test_file(F) :- test_dir(D),   sub_atom(F, 0, _, _, D).
 
 first_code_edit(N) :-
