@@ -2,6 +2,8 @@
 %% Inputs: verify/spec.pl (human-approved data) + verify/facts.pl (extracted).
 %% See docs/guide.md for a walkthrough of every predicate.
 
+:- discontiguous violation/1.
+
 %% ---------- Acceptance criteria ----------
 violation(criterion_untested(C)) :-
     criterion(C, test, _),
