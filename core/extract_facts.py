@@ -5,7 +5,7 @@ the agent cannot fake. The trace must come from the agent harness's own
 tool-call log (e.g. a Claude Code PostToolUse hook), not the model's account.
 
 Usage (from the repo root):
-    python verify/extract_facts.py --slug <slug> --src <dir>          # local mode (freeze.py)
+    python verify/extract_facts.py --slug <slug>        # frozen task: src dirs come from freeze
     python verify/extract_facts.py --trace trace.jsonl --base <rev> --src <dir>   # spec committed
 
 The extractor only reads git: it never stages, commits or touches the index.
@@ -87,7 +87,8 @@ def main():
     ap.add_argument("--slug", help="task frozen by freeze.py: sets base, trace and spec check")
     ap.add_argument("--trace", type=pathlib.Path, help="trace JSONL (spec-committed mode)")
     ap.add_argument("--base", help="git rev of the approved spec (spec-committed mode)")
-    ap.add_argument("--src", action="append", help="source dir(s) to scan (default: client)")
+    ap.add_argument("--src", action="append",
+                    help="source dir(s) to scan (default: the frozen task's, else client)")
     ap.add_argument("--spec", default="verify/spec.pl")
     ap.add_argument("--results", default="build/test_results.json")
     ap.add_argument("--out", default="verify/facts.pl")
@@ -99,6 +100,7 @@ def main():
         task = gitstate.task_dir(ROOT, args.slug)
         base, trace = gitstate.base_ref(args.slug), task / "trace.jsonl"
         baseline = gitstate.read_snapshot(task / "baseline.json")
+        args.src = args.src or json.loads((task / "task.json").read_text())["src"]
     else:
         if not (args.trace and args.base):
             ap.error("give --slug, or both --trace and --base")

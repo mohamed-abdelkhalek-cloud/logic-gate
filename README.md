@@ -64,16 +64,17 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 
 1. Install: `scripts/install-local.sh <repo>` (local only: copies `core/` to `verify/` and `conftest.py` to the root, and git-ignores both via `.git/info/exclude`). To commit it instead, copy the same files by hand.
 2. Register `core/trace_hook.py` as a Claude Code hook (see [the guide](docs/guide.md#capturing-the-agent-trace)).
-3. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)) and freeze it: `python verify/freeze.py <slug>`.
+3. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)) and freeze it: `python verify/freeze.py <slug> --src <your_src_dir>`.
 4. Tag tests: `@pytest.mark.criterion("ac1")`.
 5. After the agent finishes:
    ```bash
    pytest
-   python verify/extract_facts.py --slug <slug> --src <your_src_dir>
-   swipl verify/run.pl
+   scripts/lg gate          # = verify/extract_facts.py --slug <slug> + swipl verify/run.pl
    ```
 
 To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
+
+To read the artifacts, `scripts/lg show | status | gate`. Under [herdr](https://herdr.dev), `herdr/` is a plugin that gates when the agent goes idle, and the guide lists popup keys and a sidebar badge.
 
 Full walkthrough and predicate reference: **[docs/guide.md](docs/guide.md)**.
 

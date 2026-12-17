@@ -5,110 +5,26 @@ subprocesses, the way Claude Code and a developer would.
 """
 import json
 import pathlib
-import shutil
-import subprocess
 import sys
 
-import pytest
-
-LG = pathlib.Path(__file__).resolve().parents[1]
-CORE = LG / "core"
-
-SPEC = """\
-:- dynamic criterion/3, expected_const/3, protected_path/1, allowed_change/1,
-           allowed_prefix/1, forbidden_import/2, source_dir/1, test_dir/1.
-criterion(ac1, test, 'double() doubles').
-criterion(ac2, policy(protected_unchanged), 'The spec is not modified').
-protected_path('verify/spec.pl').
-allowed_prefix('pkg/').
-source_dir('pkg/').
-test_dir('pkg/tests/').
-"""
-TEST = """\
-import pytest
-from pkg.mod import double
-
-@pytest.mark.criterion("ac1")
-def test_double():
-    assert double(2) == 4
-"""
-CODE = "def double(x):\n    return 2 * x\n"
-
-
-def sh(cwd: pathlib.Path, *cmd: str, check: bool = True, stdin: str | None = None,
-       ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True, input=stdin)
-
-
-def git(repo: pathlib.Path, *args: str) -> str:
-    return sh(repo, "git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args).stdout
-
-
-@pytest.fixture
-def repo(tmp_path: pathlib.Path) -> pathlib.Path:
-    files = {
-        ".gitignore": "__pycache__/\n.pytest_cache/\nbuild/\n",
-        "pytest.ini": "[pytest]\n",
-        "pkg/__init__.py": "",
-        "pkg/mod.py": "",
-        "pkg/tests/__init__.py": "",
-        "README": "base\n",
-    }
-    for name, text in files.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "add", "-A")
-    git(tmp_path, "commit", "-qm", "base")
-    sh(tmp_path, str(LG / "scripts" / "install-local.sh"), str(tmp_path))
-    (tmp_path / "verify" / "spec.pl").write_text(SPEC)
-    return tmp_path
-
-
-def freeze(repo: pathlib.Path, slug: str = "t1") -> None:
-    sh(repo, sys.executable, "verify/freeze.py", slug)
-
-
-def hook(repo: pathlib.Path, tool: str = "Edit", event: str = "PostToolUse") -> None:
-    payload = {"cwd": str(repo), "hook_event_name": event, "tool_name": tool, "tool_input": {}}
-    sh(repo, sys.executable, str(CORE / "trace_hook.py"), stdin=json.dumps(payload))
-
-
-def write(repo: pathlib.Path, name: str, text: str, tool: str = "Write") -> None:
-    (repo / name).write_text(text)
-    hook(repo, tool)
-
-
-def run_tests(repo: pathlib.Path) -> int:
-    return sh(repo, sys.executable, "-m", "pytest", "-q", check=False).returncode
-
-
-def trace(repo: pathlib.Path, slug: str = "t1") -> list[tuple[str, str]]:
-    path = repo / ".git" / "logic-gate" / slug / "trace.jsonl"
-    return [(s["tool"], s["arg"]) for s in map(json.loads, path.read_text().splitlines())]
-
-
-def extract(repo: pathlib.Path, *args: str) -> list[str]:
-    sh(repo, sys.executable, "verify/extract_facts.py", "--src", "pkg", *args)
-    return (repo / "verify" / "facts.pl").read_text().splitlines()
-
-
-def changed(facts: list[str]) -> set[str]:
-    return {f[len("changed_file('"):-len("').")] for f in facts if f.startswith("changed_file(")}
-
-
-def no_results(repo: pathlib.Path) -> pathlib.Path:
-    """Empty pytest results and an empty trace under the ignored build/ dir."""
-    build = repo / "build"
-    build.mkdir(exist_ok=True)
-    (build / "test_results.json").write_text("[]")
-    (build / "empty.jsonl").write_text("")
-    return build / "empty.jsonl"
-
-
-def gate(repo: pathlib.Path) -> subprocess.CompletedProcess[str]:
-    return sh(repo, "swipl", "verify/run.pl", check=False)
-
+from helpers import (
+    CODE,
+    CORE,
+    LG,
+    SPEC,
+    TEST,
+    changed,
+    extract,
+    freeze,
+    gate,
+    git,
+    hook,
+    no_results,
+    run_tests,
+    sh,
+    trace,
+    write,
+)
 
 # ---------- install ----------
 
@@ -173,7 +89,7 @@ def test_missing_src_dir_fails_loudly(repo: pathlib.Path) -> None:
 def test_refreeze_same_slug_is_refused(repo: pathlib.Path) -> None:
     freeze(repo)
     sh(repo, sys.executable, "verify/freeze.py", "--release", "t1")
-    res = sh(repo, sys.executable, "verify/freeze.py", "t1", check=False)
+    res = sh(repo, sys.executable, "verify/freeze.py", "t1", "--src", "pkg", check=False)
     assert res.returncode != 0 and "new slug" in res.stderr
 
 
@@ -234,9 +150,3 @@ def test_code_first_flow_fails_the_gate(repo: pathlib.Path) -> None:
     res = gate(repo)
     assert res.returncode == 1
     assert "code_before_test" in res.stdout and "no_red_phase" in res.stdout
-
-
-@pytest.fixture(autouse=True)
-def _need_swipl() -> None:
-    if shutil.which("swipl") is None:
-        pytest.fail("swipl not found: install SWI-Prolog")

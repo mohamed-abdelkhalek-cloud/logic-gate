@@ -141,6 +141,52 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
 
 `scripts/install-local.sh <repo>` installs everything without committing it: `core/` goes to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. `freeze.py` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
 
+## Viewing the artifacts: `lg` and herdr
+
+`scripts/lg` reads the frozen task of the work tree in `--cwd` (default: the current directory):
+
+| Command | Does |
+|---|---|
+| `lg show` | Last verdict (or the approved spec, before the first gate), then the trace as a numbered timeline: test edits, code edits, red and green runs |
+| `lg gate` | Runs the extractor and `swipl verify/run.pl`, saves the verdict in `<git-dir>/logic-gate/<slug>/last_gate.{txt,json}`, exits 0 or 1 |
+| `lg status` | One line, e.g. `retry: green +1 edits · PASS (stale)`. *Stale* means the trace grew after the last gate |
+| `lg release` | Stops tracing and clears the herdr badge |
+| `lg hook` | Claude Code hook: the trace hook, plus the herdr badge |
+| `lg herdr-event` | herdr plugin event: gate when the task's agent goes idle; toast on FAIL |
+| `lg approve` | Gate, then invoke hunk's `approve-commit` only on PASS |
+
+### herdr setup
+
+1. Point the Claude Code hook at `python3 /path/to/logic-gate/scripts/lg hook` (see above). The first herdr agent pane that acts after a freeze owns the task's badge; others in the same work tree do not overwrite it.
+2. `herdr plugin link /path/to/logic-gate/herdr`. Its only hook is `pane.agent_status_changed`: when the badge owner goes idle or done, and the trace has a test run that the last verdict has not seen, `lg` gates and toasts on FAIL.
+3. Add keys and the sidebar token to `~/.config/herdr/config.toml`, then `herdr server reload-config`:
+
+```toml
+[[keys.command]]
+key = "alt+g"
+type = "popup"
+command = "/path/to/logic-gate/scripts/lg show --color always --cwd \"$HERDR_ACTIVE_PANE_CWD\" 2>&1 | less -R"
+width = "90%"
+height = "90%"
+
+[[keys.command]]
+key = "alt+shift+g"
+type = "popup"
+command = "{ /path/to/logic-gate/scripts/lg gate --cwd \"$HERDR_ACTIVE_PANE_CWD\"; echo \"[lg gate exited $?]\"; } 2>&1 | less -R"
+width = "90%"
+height = "90%"
+
+[[keys.command]]
+key = "alt+shift+c"
+type = "shell"
+command = "/path/to/logic-gate/scripts/lg approve --cwd \"$HERDR_ACTIVE_PANE_CWD\""
+
+[ui.sidebar.agents]
+rows = [["state_icon", "machine", "workspace", "tab"], ["agent", "$gate"]]
+```
+
+`lg approve` and `lg herdr-event` run detached, so any error they hit is raised as a herdr toast before they exit non-zero.
+
 ## Limitations
 
 - **The gate sees only what the extractor turns into facts.** It checks scope, structure, constants and process, not behaviour. Tests still verify behaviour.

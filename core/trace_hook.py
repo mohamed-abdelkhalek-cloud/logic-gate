@@ -18,17 +18,22 @@ import sys
 import gitstate
 
 
-def main() -> int:
-    payload = json.load(sys.stdin)
-    cwd = pathlib.Path(payload["cwd"])
+def handle(payload: dict[str, object]) -> tuple[pathlib.Path, str] | None:
+    """Record changes for the frozen task under the payload's cwd; (root, slug) or None."""
+    cwd = pathlib.Path(str(payload["cwd"]))
     try:
         root = gitstate.repo_root(cwd)
     except subprocess.CalledProcessError:
-        return 0  # not a git work tree: no task can be frozen here
+        return None  # not a git work tree: no task can be frozen here
     slug = gitstate.active_slug(root)
     if slug is None:
-        return 0
+        return None
     gitstate.record(root, slug)
+    return root, slug
+
+
+def main() -> int:
+    handle(json.load(sys.stdin))
     return 0
 
 
