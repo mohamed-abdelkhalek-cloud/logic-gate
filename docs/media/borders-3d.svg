@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" role="img" aria-label="The same borders with cost as a third dimension. A budget is the ceiling. One change stays under it. Another passes every test but goes through the ceiling.">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2e7d32"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0392b"/></marker>
+  </defs>
+  <rect width="1000" height="560" rx="12" fill="#fbfaf7"/>
+
+  <polygon points="453,276 748,402 592,519 348,494 209,376" fill="#e6f2e4" stroke="#3c8a3a" stroke-width="2.5"/>
+  <g stroke="#8a8a8a" stroke-width="1.5" stroke-dasharray="4 5">
+    <line x1="453" y1="276" x2="453" y2="106"/><line x1="748" y1="402" x2="748" y2="232"/><line x1="592" y1="519" x2="592" y2="349"/><line x1="348" y1="494" x2="348" y2="324"/><line x1="209" y1="376" x2="209" y2="206"/>
+  </g>
+
+  <path d="M366 424 C440 440 500 420 560 392" fill="none" stroke="#2e7d32" stroke-width="3.5" marker-end="url(#g)"/>
+  <line x1="562" y1="398" x2="562" y2="448" stroke="#2e7d32" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="574" y="396" font-size="16" font-weight="700" fill="#2e7d32">PASS</text>
+  <path d="M359 415 C365 340 385 280 408 228" fill="none" stroke="#c0392b" stroke-width="3.5"/>
+
+  <polygon points="453,106 748,232 592,349 348,324 209,206" fill="#f6c46b" fill-opacity=".42" stroke="#b57614" stroke-width="2.5"/>
+
+  <ellipse cx="408" cy="228" rx="10" ry="5" fill="#c0392b"/>
+  <path d="M408 228 C430 170 450 120 478 66" fill="none" stroke="#c0392b" stroke-width="3.5" marker-end="url(#r)"/>
+  <g fill="#c0392b"><text x="494" y="58" font-size="15" font-weight="700">FAIL: over budget</text><text x="494" y="79">every test passes, but the code is too complex</text></g>
+
+  <circle cx="358" cy="422" r="8" fill="#333"/>
+  <text x="326" y="450" font-weight="600" fill="#333">start</text>
+
+  <g fill="#b57614"><text x="764" y="228" font-size="17" font-weight="700">Ceiling: a budget</text><text x="764" y="250">no more complex than at freeze</text></g>
+  <g fill="#3c6e3a"><text x="764" y="400" font-size="17" font-weight="700">Floor: the 2D borders</text><text x="764" y="422">correctness, scope, architecture</text></g>
+
+  <line x1="80" y1="430" x2="80" y2="152" stroke="#555" stroke-width="2.5"/>
+  <path d="M73 154L80 138L87 154z" fill="#555"/>
+  <text x="96" y="156" font-size="17" font-weight="700" fill="#333">Cost</text>
+  <text x="96" y="178" fill="#555">complexity,</text>
+  <text x="96" y="197" fill="#555">future debt</text>
+</svg>
