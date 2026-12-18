@@ -4,15 +4,19 @@
     lg show    [--color auto|always|never]  last verdict (or the spec), then the trace timeline
     lg gate    [--run-tests] [--quiet]      (run the criterion tests,) extract facts, run swipl,
                                             save the verdict
-    lg status                               one line: TDD state and verdict
+    lg status                               one line: TDD state, verdict, test freshness
+    lg watch   [--once]                     live dashboard (herdr pane): keys r g s q
+    lg criterion <id>                       one criterion: its tests, outcomes, marker places
     lg release                              stop tracing and clear the herdr badge
     lg hook                                 Claude Code hook: record the trace, update the badge
     lg herdr-event                          herdr plugin event: gate when the task's agent idles
+    lg herdr-action <dashboard|check|send-violations|open-criterion>   herdr plugin actions
     lg approve                              run the tests and gate, then hunk's approve-commit
                                             only on PASS
 
 Every command takes --cwd (default: the current directory) and --slug (default: the
-active task). herdr is reached through $HERDR_BIN_PATH, which herdr sets in its panes,
+active task, else the task released last, with a notice; approve and the idle gate
+use the active task only). herdr is reached through $HERDR_BIN_PATH, which herdr sets in its panes,
 popups and plugin commands; without it the herdr steps are skipped.
 
 Test runs started by lg are recorded in the trace as the user's (LG_ACTOR=user): they
@@ -25,11 +29,17 @@ import json
 import os
 import pathlib
 import re
+import select
+import shutil
 import subprocess
 import sys
 import tempfile
+import termios
+import tty
+import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 LG = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LG / "core"))
@@ -39,6 +49,9 @@ import trace_hook  # noqa: E402
 BADGE_SOURCE = "logic-gate"
 APPROVE_ACTION = "jhochenbaum.hunkdiff.approve-commit"
 IDLE_STATES = ("idle", "done")
+PLUGIN_ID = "logic-gate"
+LINK_SCHEME = "logic-gate://"
+WATCH_POLL_S = 2.0
 PYTEST_OK = (0, 1)  # all passed, some failed: both leave results for the gate to judge
 COLORS = {"red": "31", "green": "32", "yellow": "33", "cyan": "36", "dim": "2", "bold": "1"}
 
@@ -78,6 +91,10 @@ class Task:
         path = self.dir / "last_gate.json"
         return json.loads(path.read_text()) if path.exists() else None
 
+    @property
+    def active(self) -> bool:
+        return gitstate.active_slug(self.root) == self.slug
+
 
 # ---------- locating the task ----------
 
@@ -86,16 +103,27 @@ def frozen_slugs(root: pathlib.Path) -> list[str]:
     return sorted({r.split("/")[2] for r in refs.split() if r.endswith("/base")})
 
 
-def find_task(cwd: pathlib.Path, slug: str | None) -> Task:
-    root = gitstate.repo_root(cwd)
-    slug = slug or gitstate.active_slug(root)
+def locate(root: pathlib.Path, slug: str | None) -> Task | None:
+    """--slug, else the active task, else the task released last; None when there is none."""
+    slug = slug or gitstate.active_slug(root) or gitstate.last_slug(root)
     if slug is None:
-        known = ", ".join(frozen_slugs(root)) or "none"
-        raise SystemExit(f"no active logic-gate task in {root} (frozen before: {known}); "
-                         "pass --slug or run verify/freeze.py")
+        return None
     task = Task(root, slug)
     if not task.dir.is_dir():
         raise SystemExit(f"task '{slug}' has no state in {task.dir}")
+    return task
+
+
+def find_task(cwd: pathlib.Path, slug: str | None) -> Task:
+    root = gitstate.repo_root(cwd)
+    task = locate(root, slug)
+    if task is None:
+        known = ", ".join(frozen_slugs(root)) or "none"
+        raise SystemExit(f"no active or released logic-gate task in {root} (frozen before: "
+                         f"{known}); pass --slug or run verify/freeze.py")
+    if slug is None and not task.active:
+        print(f"lg: no active task; using '{task.slug}', released last. Edits after the "
+              "release are not in its trace.", file=sys.stderr)
     return task
 
 
@@ -163,10 +191,34 @@ def verdict(task: Task, trace_len: int) -> str:
     return f"{text} (stale)" if gate["trace_len"] != trace_len else text
 
 
+GATE_OUTPUTS = {"verify/facts.pl", "build/test_results.json"}
+
+
+def stale_files(task: Task) -> list[str] | None:
+    """Files changed since the last test run; None when no results carry a work-tree id."""
+    path = task.root / "build" / "test_results.json"
+    if not path.is_file():
+        return None
+    doc = json.loads(path.read_text())
+    if not isinstance(doc, dict) or "tree" not in doc:
+        return None  # written by an older conftest.py: the extractor refuses it loudly
+    now = gitstate.worktree_tree(task.root)
+    return [p for p in gitstate.changed_since(task.root, doc["tree"], now)
+            if p not in GATE_OUTPUTS]
+
+
+def freshness(stale: list[str] | None) -> str:
+    if stale is None:
+        return "no test results"
+    return f"TESTS STALE ({len(stale)} changed)" if stale else "tests fresh"
+
+
 def status_line(task: Task) -> str:
     trace = task.trace()
+    name = task.slug if task.active else f"{task.slug} (released)"
     drift = " · SPEC CHANGED" if task.spec_drifted() else ""
-    return f"{task.slug}: {tdd_state(trace)} · {verdict(task, len(trace))}{drift}"
+    return (f"{name}: {tdd_state(trace)} · {verdict(task, len(trace))} · "
+            f"{freshness(stale_files(task))}{drift}")
 
 
 # ---------- tests ----------
@@ -243,7 +295,11 @@ def herdr(*args: str) -> str | None:
     binary = os.environ.get("HERDR_BIN_PATH")
     if not binary:
         return None
-    return subprocess.run([binary, *args], check=True, capture_output=True, text=True).stdout
+    res = subprocess.run([binary, *args], capture_output=True, text=True)
+    if res.returncode != 0:  # herdr reports errors as JSON on stdout: keep its message
+        raise SystemExit(f"herdr {' '.join(args[:3])} failed: "
+                         f"{(res.stdout + res.stderr).strip()}")
+    return res.stdout
 
 
 def badge_pane(task: Task) -> str | None:
@@ -259,9 +315,8 @@ def report_badge(task: Task, text: str | None) -> None:
     token = ["--token", f"gate=gate: {text}"[:80]] if text else ["--clear-token", "gate"]
     try:
         herdr("pane", "report-metadata", pane, "--source", BADGE_SOURCE, *token)
-    except subprocess.CalledProcessError as err:  # display only: say so, keep the verdict
-        print(f"lg: could not update the herdr badge on {pane}: {err.stderr.strip()}",
-              file=sys.stderr)
+    except SystemExit as err:  # display only: say so, keep the verdict
+        print(f"lg: could not update the herdr badge on {pane}: {err.code}", file=sys.stderr)
 
 
 def notify(title: str, body: str, sound: str) -> None:
@@ -284,52 +339,294 @@ def toast_on_error(title: str) -> Iterator[None]:
 
 # ---------- rendering ----------
 
-Paint = Callable[[str, str], str]
+@dataclass(frozen=True)
+class Style:
+    on: bool  # ANSI colours and OSC 8 links
+
+    def paint(self, text: str, color: str) -> str:
+        return f"\033[{COLORS[color]}m{text}\033[0m" if self.on else text
+
+    def link(self, text: str, url: str) -> str:
+        return f"\033]8;;{url}\033\\{text}\033]8;;\033\\" if self.on else text
 
 
-def painter(mode: str) -> Paint:
-    on = mode == "always" or (mode == "auto" and sys.stdout.isatty())
-    return lambda text, color: f"\033[{COLORS[color]}m{text}\033[0m" if on else text
+def style_for(mode: str) -> Style:
+    return Style(mode == "always" or (mode == "auto" and sys.stdout.isatty()))
 
 
-def render_show(task: Task, paint: Paint) -> str:
-    trace, layout = task.trace(), spec_layout(task)
-    base = gitstate.git(task.root, "rev-parse", "--short", gitstate.base_ref(task.slug)).strip()
-    out = [paint(f"logic-gate · {task.slug} · base {base} · {task.root}", "bold"),
-           paint(status_line(task), "yellow" if "FAIL" in status_line(task) else "cyan"), ""]
-    if task.spec_drifted():
-        out += [paint("verify/spec.pl differs from the approved spec: the gate will fail", "red"),
-                ""]
-    gate = task.last_gate()
-    if gate is None:
-        out.append(paint("── Approved spec (gate not run yet: lg gate) ──", "bold"))
-        out += [f"{cid:<6} {how:<28} {desc}" for cid, how, desc in layout.criteria]
-    else:
-        out.append(paint(f"── Last gate {gate['at']} ──", "bold"))
-        for line in (task.dir / "last_gate.txt").read_text().splitlines():
-            color = "green" if "PASS" in line or "covered_by" in line or "holds(" in line else \
-                "red" if line.startswith("  ") or "FAIL" in line or "UNCOVERED" in line \
-                or "BROKEN" in line else None
-            out.append(paint(line, color) if color else line)
-    out += ["", paint(f"── Trace ({len(trace)} steps) ──", "bold")]
-    for n, step in enumerate(trace, 1):
+def criterion_url(task: Task, cid: str) -> str:
+    """Ctrl+click target for the herdr link handler (see herdr/herdr-plugin.toml)."""
+    query = urllib.parse.urlencode({"root": str(task.root), "slug": task.slug})
+    return f"{LINK_SCHEME}criterion/{urllib.parse.quote(cid)}?{query}"
+
+
+def link_ids(task: Task, layout: Layout, style: Style, line: str) -> str:
+    """Turn each criterion id in `line` into a link that opens the criterion."""
+    ids = [cid for cid, _, _ in layout.criteria]
+    if not style.on or not ids:
+        return line
+    pattern = re.compile(r"\b(" + "|".join(map(re.escape, ids)) + r")\b")
+    return pattern.sub(lambda m: style.link(m.group(1), criterion_url(task, m.group(1))), line)
+
+
+def trace_lines(layout: Layout, style: Style, steps: list[tuple[int, dict[str, str]]],
+                ) -> list[str]:
+    out = []
+    for n, step in steps:
         if step["tool"] == "run_tests":
             passed = step["arg"] == "pass"
             by = step.get("actor", "unknown")
-            out.append(paint(f"{n:>4}  tests {'PASS' if passed else 'FAIL'}", "green" if passed
-                             else "red") + (paint(f"  ({by})", "dim") if by != "agent" else ""))
+            out.append(style.paint(f"{n:>4}  tests {'PASS' if passed else 'FAIL'}",
+                                   "green" if passed else "red")
+                       + (style.paint(f"  ({by})", "dim") if by != "agent" else ""))
         else:
             kind = layout.kind(step["arg"])
             color = {"test": "cyan", "code": "yellow", "other": "dim"}[kind]
-            out.append(f"{n:>4}  {paint(f'edit  {kind:<5}', color)} {step['arg']}")
+            out.append(f"{n:>4}  {style.paint(f'edit  {kind:<5}', color)} {step['arg']}")
+    return out
+
+
+def gate_line_color(line: str) -> str | None:
+    if "PASS" in line or "covered_by" in line or "holds(" in line:
+        return "green"
+    if line.startswith("  ") or "FAIL" in line or "UNCOVERED" in line or "BROKEN" in line:
+        return "red"
+    return None
+
+
+def render_show(task: Task, style: Style) -> str:
+    trace, layout = task.trace(), spec_layout(task)
+    base = gitstate.git(task.root, "rev-parse", "--short", gitstate.base_ref(task.slug)).strip()
+    status = status_line(task)
+    out = [style.paint(f"logic-gate · {task.slug} · base {base} · {task.root}", "bold"),
+           style.paint(status, "yellow" if "FAIL" in status or "STALE" in status else "cyan"),
+           ""]
+    if task.spec_drifted():
+        out += [style.paint("verify/spec.pl differs from the approved spec: the gate will fail",
+                            "red"), ""]
+    gate = task.last_gate()
+    if gate is None:
+        out.append(style.paint("── Approved spec (gate not run yet: lg gate) ──", "bold"))
+        out += [link_ids(task, layout, style, f"{cid:<6} {how:<28} {desc}")
+                for cid, how, desc in layout.criteria]
+    else:
+        out.append(style.paint(f"── Last gate {gate['at']} ──", "bold"))
+        for line in (task.dir / "last_gate.txt").read_text().splitlines():
+            color = gate_line_color(line)
+            text = style.paint(line, color) if color else line
+            out.append(link_ids(task, layout, style, text))
+    out += ["", style.paint(f"── Trace ({len(trace)} steps) ──", "bold")]
+    out += trace_lines(layout, style, list(enumerate(trace, 1)))
     return "\n".join(out)
+
+
+# ---------- one criterion (link handler target) ----------
+
+def test_results(task: Task) -> list[dict[str, Any]]:
+    """Per-test results of the last pytest session; [] when none were written."""
+    path = task.root / "build" / "test_results.json"
+    doc = json.loads(path.read_text()) if path.is_file() else {"results": []}
+    return doc["results"] if isinstance(doc, dict) else doc
+
+
+def render_criterion(task: Task, cid: str, style: Style) -> str:
+    layout = spec_layout(task)
+    rows = [c for c in layout.criteria if c[0] == cid]
+    if not rows:
+        known = ", ".join(c[0] for c in layout.criteria)
+        raise SystemExit(f"'{cid}' is not a criterion of '{task.slug}' (criteria: {known})")
+    _, how, desc = rows[0]
+    out = [style.paint(f"{cid} · {how} · task {task.slug}", "bold"), desc, ""]
+    tests = [r for r in test_results(task) if cid in r["criteria"]]
+    out.append(style.paint(f"── Last test run: {len(tests)} tests tagged {cid} ──", "bold"))
+    out += [style.paint(f"  {r['outcome']:<7} {r['test']}",
+                        "green" if r["outcome"] == "passed" else "red") for r in tests]
+    if layout.test_dirs:
+        grep = subprocess.run(["git", "grep", "--untracked", "-n", "-F",
+                               "-e", f'criterion("{cid}")', "-e", f"criterion('{cid}')",
+                               "--", *layout.test_dirs], cwd=task.root, capture_output=True,
+                              text=True)
+        if grep.returncode not in (0, 1):  # 1: no match
+            raise SystemExit(f"git grep failed: {grep.stderr}")
+        found = grep.stdout
+        out += ["", style.paint("── Where the marker is ──", "bold")]
+        out += [f"  {line}" for line in found.splitlines()] or ["  (no marker found)"]
+    return "\n".join(out)
+
+
+# ---------- live dashboard (herdr pane) ----------
+
+DASHBOARD_KEYS = "r run tests + gate · g gate · s send violations to the agent · q quit"
+
+
+def criterion_rows(task: Task, layout: Layout, style: Style) -> list[str]:
+    """Each criterion's state now: tests from the current results, policies from the last gate."""
+    results, gate_text = test_results(task), ""
+    if (task.dir / "last_gate.txt").exists():
+        gate_text = (task.dir / "last_gate.txt").read_text()
+    out = []
+    for cid, how, desc in layout.criteria:
+        if how == "test":
+            outcomes = [r["outcome"] for r in results if cid in r["criteria"]]
+            failed, passed = outcomes.count("failed"), outcomes.count("passed")
+            state, color = (f"✗ {failed} failed", "red") if failed else \
+                (f"✓ {passed} passed", "green") if passed else ("· no test", "yellow")
+        else:
+            match = re.search(rf"^{re.escape(cid)}\s+(\S+)", gate_text, re.M)
+            held = match is not None and match.group(1).startswith("holds(")
+            state, color = ("✓ holds", "green") if held else \
+                ("✗ broken", "red") if match else ("· gate not run", "yellow")
+        out.append(f"  {link_ids(task, layout, style, f'{cid:<6}')}"
+                   f"{style.paint(f'{state:<14}', color)} {desc[:70]}")
+    return out
+
+
+def render_dashboard(root: pathlib.Path, task: Task | None, style: Style, height: int,
+                     message: str) -> str:
+    if task is None:
+        return "\n".join([style.paint(f"logic-gate · {root}", "bold"), "",
+                          "No frozen or released task here. Freeze one after spec approval:",
+                          "  python3 verify/freeze.py <slug> --src <dir>", "",
+                          style.paint("q quit", "dim")])
+    layout, trace, stale = spec_layout(task), task.trace(), stale_files(task)
+    state = "active" if task.active else "released: edits after release are not traced"
+    out = [style.paint(f"logic-gate · {task.slug} · {state}", "bold"),
+           style.paint(status_line(task), "cyan"), ""]
+    if stale:
+        shown = ", ".join(stale[:6]) + (" …" if len(stale) > 6 else "")
+        out += [style.paint(f"Tests are stale: changed since the last run: {shown}", "yellow"),
+                ""]
+    out += [style.paint("── Criteria (now) ──", "bold"), *criterion_rows(task, layout, style)]
+    gate = task.last_gate()
+    if gate is not None and gate["exit"] != 0:
+        lines = violation_lines((task.dir / "last_gate.txt").read_text())
+        out += ["", style.paint(f"── Violations (gate {gate['at']}) ──", "bold")]
+        out += [style.paint(link_ids(task, layout, style, f"  {v}"), "red") for v in lines]
+    room = max(3, height - len(out) - 5)
+    tail = list(enumerate(trace, 1))[-room:]
+    out += ["", style.paint(f"── Trace (last {len(tail)} of {len(trace)}) ──", "bold")]
+    out += trace_lines(layout, style, tail)
+    out += ["", style.paint(DASHBOARD_KEYS, "dim")]
+    if message:
+        out.append(style.paint(message, "yellow"))
+    return "\n".join(out)
+
+
+def dashboard_state(root: pathlib.Path, slug: str | None) -> tuple[object, ...]:
+    """Changes whenever anything the dashboard shows may have changed."""
+    task = locate(root, slug)
+    if task is None:
+        return (None,)
+    files = [task.dir / "trace.jsonl", task.dir / "last_gate.json",
+             root / "build" / "test_results.json", root / str(task.config()["spec"])]
+    stamps = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in files)
+    return (task.slug, task.active, stamps, gitstate.worktree_tree(root))
+
+
+@contextlib.contextmanager
+def cbreak() -> Iterator[None]:
+    """Single keypresses without Enter, cursor hidden; restored on exit."""
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    sys.stdout.write("\033[?25l")
+    try:
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        sys.stdout.write("\033[?25h\n")
+
+
+def read_key(timeout: float) -> str:
+    ready, _, _ = select.select([sys.stdin], [], [], timeout)
+    return sys.stdin.read(1) if ready else ""
+
+
+def check(task: Task, tests: bool) -> str:
+    """Run (tests and) the gate in the dashboard; the outcome as one line."""
+    sys.stdout.write("\033[2J\033[H")
+    if tests:
+        run_tests(task, log=None)
+    summary, _ = run_gate(task)
+    report_badge(task, status_line(task))
+    return "gate PASS" if summary["exit"] == 0 else f"gate FAIL ({summary['violations']})"
+
+
+def watch(root: pathlib.Path, slug: str | None, style: Style, run_now: bool) -> int:
+    actions: dict[str, Callable[[Task], str]] = {
+        "r": lambda t: check(t, tests=True), "g": lambda t: check(t, tests=False),
+        "s": send_violations}
+    seen: tuple[object, ...] | None = None
+    message, key = "", "r" if run_now else ""
+    with cbreak():
+        while key != "q":
+            task = locate(root, slug)
+            if key in actions and task is not None:
+                try:
+                    message = f"[{key}] {actions[key](task)}"
+                except SystemExit as err:  # show it and keep watching
+                    message = f"[{key}] failed: {err.code}"
+                seen = None
+            state = dashboard_state(root, slug)
+            if state != seen:
+                height = shutil.get_terminal_size().lines
+                sys.stdout.write("\033[2J\033[H" + render_dashboard(root, task, style, height,
+                                                                    message))
+                sys.stdout.flush()
+                seen = state
+            key = read_key(WATCH_POLL_S)
+    return 0
+
+
+# ---------- sending violations to the agent ----------
+
+FIX_PROMPT = """logic-gate FAIL for task '{slug}' ({n} violations):
+{violations}
+
+Fix the code or the tests so these violations go away. Never edit verify/spec.pl, \
+verify/rules.pl, verify/facts.pl or anything under .git/logic-gate/: the spec is approved and \
+frozen. If a criterion itself looks wrong, stop and tell me which one and why. When done, run \
+only the criterion tests (pytest -m criterion <test dirs>), then lg gate."""
+
+
+def send_violations(task: Task) -> str:
+    """Re-gate (no test run) and send the violations to the task's agent pane."""
+    pane = badge_pane(task)
+    if pane is None:
+        raise SystemExit(f"no agent pane is linked to '{task.slug}' yet: the first herdr agent "
+                         "pane to act after the freeze is linked")
+    summary, report = run_gate(task)
+    report_badge(task, status_line(task))
+    if summary["exit"] == 0:
+        return "gate PASS: nothing to send"
+    lines = violation_lines(report)
+    text = FIX_PROMPT.format(slug=task.slug, n=len(lines), violations="\n".join(lines))
+    if herdr("agent", "prompt", pane, text) is None:
+        raise SystemExit("not inside herdr ($HERDR_BIN_PATH unset): cannot prompt the agent")
+    return f"sent {len(lines)} violations to {pane}"
 
 
 # ---------- commands ----------
 
 def cmd_show(args: argparse.Namespace) -> int:
-    print(render_show(find_task(args.cwd, args.slug), painter(args.color)))
+    print(render_show(find_task(args.cwd, args.slug), style_for(args.color)))
     return 0
+
+
+def cmd_criterion(args: argparse.Namespace) -> int:
+    if not args.target:
+        raise SystemExit("usage: lg criterion <id>")
+    print(render_criterion(find_task(args.cwd, args.slug), args.target, style_for(args.color)))
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    root = gitstate.repo_root(args.cwd)
+    style = style_for(args.color)
+    if args.once:
+        print(render_dashboard(root, locate(root, args.slug), style, 40, ""))
+        return 0
+    return watch(root, args.slug, style, run_now=os.environ.get("LG_WATCH_RUN") == "1")
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -421,6 +718,75 @@ def approve(cwd: pathlib.Path) -> int:
     return 0
 
 
+# ---------- herdr plugin actions ----------
+
+def plugin_context() -> dict[str, Any]:
+    raw = os.environ.get("HERDR_PLUGIN_CONTEXT_JSON")
+    if raw is None:
+        raise SystemExit("herdr-action runs from the herdr plugin, which sets "
+                         "$HERDR_PLUGIN_CONTEXT_JSON")
+    return json.loads(raw)
+
+
+def context_cwd(ctx: dict[str, Any]) -> pathlib.Path:
+    """The focused pane's cwd, else the workspace's (the same order hunk's plugin uses)."""
+    cwd = ctx.get("focused_pane_cwd") or ctx.get("workspace_cwd")
+    if not cwd:
+        raise SystemExit(f"no focused_pane_cwd or workspace_cwd in the plugin context "
+                         f"(keys: {', '.join(sorted(ctx))})")
+    return pathlib.Path(cwd)
+
+
+def open_pane(entry: str, placement: str, ctx: dict[str, Any], env: dict[str, str]) -> None:
+    # herdr: "overlay and popup plugin panes target the active pane"
+    target = ["--target-pane", ctx["focused_pane_id"]] \
+        if placement == "split" and ctx.get("focused_pane_id") else []
+    direction = ["--direction", "right"] if placement == "split" else []
+    herdr("plugin", "pane", "open", "--plugin", PLUGIN_ID, "--entrypoint", entry,
+          "--placement", placement, *direction, *target, "--cwd", env["LG_CWD"],
+          *[arg for k, v in env.items() for arg in ("--env", f"{k}={v}")], "--focus")
+
+
+def action_dashboard(ctx: dict[str, Any], run_now: bool) -> None:
+    root = gitstate.repo_root(context_cwd(ctx))
+    env = {"LG_CWD": str(root), **({"LG_WATCH_RUN": "1"} if run_now else {})}
+    open_pane("dashboard", "split", ctx, env)
+
+
+def action_send(ctx: dict[str, Any]) -> None:
+    task = find_task(context_cwd(ctx), None)
+    notify(f"logic-gate: {task.slug}", send_violations(task), "none")
+
+
+def action_open_criterion(ctx: dict[str, Any]) -> None:
+    url = ctx.get("clicked_url") or os.environ.get("HERDR_PLUGIN_CLICKED_URL")
+    if not url or not url.startswith(LINK_SCHEME + "criterion/"):
+        raise SystemExit(f"not a logic-gate criterion link: {url!r}")
+    parsed = urllib.parse.urlsplit(url)
+    query = dict(urllib.parse.parse_qsl(parsed.query))
+    cid = urllib.parse.unquote(parsed.path.lstrip("/"))
+    if {"root", "slug"} - query.keys() or not cid:
+        raise SystemExit(f"criterion link lacks an id, root or slug: {url}")
+    open_pane("criterion", "overlay", ctx,
+              {"LG_CWD": query["root"], "LG_SLUG": query["slug"], "LG_CRITERION": cid})
+
+
+ACTIONS: dict[str, Callable[[dict[str, Any]], None]] = {
+    "dashboard": lambda ctx: action_dashboard(ctx, run_now=False),
+    "check": lambda ctx: action_dashboard(ctx, run_now=True),
+    "send-violations": action_send,
+    "open-criterion": action_open_criterion,
+}
+
+
+def cmd_herdr_action(args: argparse.Namespace) -> int:
+    if args.target not in ACTIONS:
+        raise SystemExit(f"usage: lg herdr-action {{{','.join(ACTIONS)}}}")
+    with toast_on_error(f"logic-gate: {args.target} failed"):
+        ACTIONS[args.target](plugin_context())
+    return 0
+
+
 def directory(value: str) -> pathlib.Path:
     """--cwd: an existing directory; an empty value (unset $HERDR_ACTIVE_PANE_CWD) is an error."""
     if not value or not pathlib.Path(value).is_dir():
@@ -429,17 +795,21 @@ def directory(value: str) -> pathlib.Path:
 
 
 COMMANDS = {"show": cmd_show, "gate": cmd_gate, "status": cmd_status, "release": cmd_release,
-            "hook": cmd_hook, "herdr-event": cmd_herdr_event, "approve": cmd_approve}
+            "watch": cmd_watch, "criterion": cmd_criterion, "hook": cmd_hook,
+            "herdr-event": cmd_herdr_event, "herdr-action": cmd_herdr_action,
+            "approve": cmd_approve}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=COMMANDS)
+    ap.add_argument("target", nargs="?", help="criterion: the id; herdr-action: the action")
     ap.add_argument("--cwd", type=directory, default=pathlib.Path.cwd())
     ap.add_argument("--slug")
     ap.add_argument("--color", choices=["auto", "always", "never"], default="auto")
     ap.add_argument("--quiet", action="store_true", help="gate: print only the status line")
+    ap.add_argument("--once", action="store_true", help="watch: render once and exit")
     ap.add_argument("--run-tests", action="store_true",
                     help="gate: run task.json's test_cmd on the spec's test dirs first")
     args = ap.parse_args()

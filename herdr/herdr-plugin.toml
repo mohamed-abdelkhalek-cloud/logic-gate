@@ -1,14 +1,56 @@
 id = "logic-gate"
 name = "logic-gate"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.0"
-description = "Run the logic-gate check when an agent goes idle: update the $gate sidebar token and toast on FAIL."
+description = "Live logic-gate dashboard, gate on agent idle, send violations to the agent, open criteria from links."
 platforms = ["linux", "macos"]
 
-# Install: herdr plugin link /path/to/logic-gate/herdr   (no build step)
-# Event hooks run from this directory, so the relative path reaches scripts/lg.
-# lg ignores every event except pane_agent_status_changed to idle/done, and panes whose
-# work tree has no frozen task (verify/freeze.py) or no test run yet.
+# Plugin commands run from this directory; scripts/lg sits next to it in the logic-gate
+# checkout, so `herdr plugin link <checkout>/herdr` needs no build step.
+
 [[events]]
 on = "pane.agent_status_changed"
 command = ["python3", "../scripts/lg", "herdr-event"]
+
+[[actions]]
+id = "dashboard"
+title = "logic-gate: open the live dashboard"
+contexts = ["pane", "workspace"]
+command = ["python3", "../scripts/lg", "herdr-action", "dashboard"]
+
+[[actions]]
+id = "check"
+title = "logic-gate: run the criterion tests and the gate in the dashboard"
+contexts = ["pane", "workspace"]
+command = ["python3", "../scripts/lg", "herdr-action", "check"]
+
+[[actions]]
+id = "send-violations"
+title = "logic-gate: send the gate's violations to the task's agent"
+contexts = ["pane", "workspace"]
+command = ["python3", "../scripts/lg", "herdr-action", "send-violations"]
+
+[[actions]]
+id = "open-criterion"
+title = "logic-gate: open a criterion (from a Ctrl+clicked logic-gate:// link)"
+contexts = ["pane", "workspace"]
+command = ["python3", "../scripts/lg", "herdr-action", "open-criterion"]
+
+# The actions open these panes with --cwd and --env LG_CWD=<work tree>.
+[[panes]]
+id = "dashboard"
+title = "logic-gate"
+placement = "split"
+command = ["sh", "-c", "exec python3 \"$HERDR_PLUGIN_ROOT/../scripts/lg\" watch --cwd \"$LG_CWD\""]
+
+[[panes]]
+id = "criterion"
+title = "logic-gate criterion"
+placement = "overlay"
+command = ["sh", "-c", "python3 \"$HERDR_PLUGIN_ROOT/../scripts/lg\" criterion \"$LG_CRITERION\" --slug \"$LG_SLUG\" --cwd \"$LG_CWD\" --color always 2>&1 | less -R"]
+
+[[link_handlers]]
+id = "criterion"
+title = "logic-gate: open this criterion"
+pattern = "^logic-gate://criterion/"
+action = "open-criterion"

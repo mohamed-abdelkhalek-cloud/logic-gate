@@ -7,6 +7,7 @@ commits or writes to the index.
 
 Per-task state lives under the git dir, outside the work tree:
     <git-dir>/logic-gate/active                slug of the frozen task
+    <git-dir>/logic-gate/last                  slug of the task released last
     <git-dir>/logic-gate/<slug>/baseline.json  snapshot taken at freeze
     <git-dir>/logic-gate/<slug>/snapshot.json  rolling snapshot, advanced by record()
     <git-dir>/logic-gate/<slug>/trace.jsonl    {"tool": "edit", "arg": path} or
@@ -61,6 +62,12 @@ def spec_ref(slug: str) -> str:
 def active_slug(root: pathlib.Path) -> str | None:
     """Slug of the frozen task in this work tree, or None when no task is frozen."""
     marker = state_dir(root) / "active"
+    return marker.read_text().strip() if marker.exists() else None
+
+
+def last_slug(root: pathlib.Path) -> str | None:
+    """Slug of the task released last, or None when none was released (by this freeze.py)."""
+    marker = state_dir(root) / "last"
     return marker.read_text().strip() if marker.exists() else None
 
 

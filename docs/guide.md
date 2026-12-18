@@ -153,22 +153,29 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
 
 ## Viewing the artifacts: `lg` and herdr
 
-`scripts/lg` reads the frozen task of the work tree in `--cwd` (default: the current directory):
+`scripts/lg` reads a task of the work tree in `--cwd` (default: the current directory): `--slug`, else the active task, else the task released last. The released fallback prints a notice, because edits after a release are not in the trace. `lg approve` and the idle gate use the active task only.
 
 | Command | Does |
 |---|---|
 | `lg show` | Last verdict (or the approved spec, before the first gate), then the trace as a numbered timeline: test edits, code edits, red and green runs |
 | `lg gate [--run-tests]` | Runs the extractor and `swipl verify/run.pl`, saves the verdict in `<git-dir>/logic-gate/<slug>/last_gate.{txt,json}`, exits 0 or 1. `--run-tests` first runs `task.json`'s `test_cmd` on the spec's test dirs, as the user |
-| `lg status` | One line, e.g. `retry: green +1 edits · PASS (stale)`. *Stale* means the trace grew after the last gate |
+| `lg status` | One line, e.g. `retry: green +1 edits · PASS (stale) · TESTS STALE (1 changed)`. `(stale)` means the trace grew after the last gate. `TESTS STALE` means files changed after the last test run (checked live against `test_results.json`'s `tree`) |
+| `lg watch [--once]` | Live dashboard, used as the herdr pane. It redraws when the trace, the results, the spec or the work tree change, and shows test freshness, each criterion's state from the current results, the last violations and the trace tail. Keys: `r` run the tests and gate, `g` gate, `s` send violations to the agent, `q` quit |
+| `lg criterion <id>` | One criterion: its text, the tests tagged with it and their last outcomes, and where the marker is in the test dirs |
 | `lg release` | Stops tracing and clears the herdr badge |
 | `lg hook` | Claude Code hook: the trace hook, plus the herdr badge |
 | `lg herdr-event` | herdr plugin event: gate when the task's agent goes idle; toast on FAIL |
+| `lg herdr-action <name>` | herdr plugin actions: `dashboard`, `check` (the dashboard, running the tests and gate at once), `send-violations`, `open-criterion` |
 | `lg approve` | Run the tests (output in `last_tests.txt`), gate, then invoke hunk's `approve-commit` only on PASS |
 
 ### herdr setup
 
 1. Point the Claude Code hook at `python3 /path/to/logic-gate/scripts/lg hook` (see above). The first herdr agent pane that acts after a freeze owns the task's badge; others in the same work tree do not overwrite it.
-2. `herdr plugin link /path/to/logic-gate/herdr`. Its only hook is `pane.agent_status_changed`: when the badge owner goes idle or done, and the trace has a test run that the last verdict has not seen, `lg` gates and toasts on FAIL.
+2. `herdr plugin link /path/to/logic-gate/herdr` (no build step: the manifest calls `scripts/lg` in the same checkout). The plugin has:
+   - **Event** `pane.agent_status_changed`: when the badge owner goes idle or done, and the trace has a test run that the last verdict has not seen, `lg` gates and toasts on FAIL. It does not run tests: event time limits are not documented, and a stale result fails the gate anyway.
+   - **Actions** `logic-gate.dashboard`, `logic-gate.check`, `logic-gate.send-violations`, `logic-gate.open-criterion`. The dashboard opens as a split on the focused pane's work tree. `check` opens it and runs the tests there, so long test runs stay visible.
+   - **send-violations** re-gates (without running tests) and sends the violations to the task's agent pane with `herdr agent prompt`, framed as "fix the code or the tests, never the spec". With a PASS it sends nothing.
+   - **Link handler**: in `lg show`, `lg watch` and `lg criterion` with colour on, criterion ids are OSC 8 links `logic-gate://criterion/<id>?root=…&slug=…`. Ctrl+click opens `lg criterion` in an overlay. herdr needs `ui.mouse_capture` for link clicks.
 3. Add keys and the sidebar token to `~/.config/herdr/config.toml`, then `herdr server reload-config`:
 
 ```toml
@@ -191,11 +198,26 @@ key = "alt+shift+c"
 type = "shell"
 command = "/path/to/logic-gate/scripts/lg approve --cwd \"$HERDR_ACTIVE_PANE_CWD\""
 
+[[keys.command]]
+key = "alt+l"
+type = "plugin_action"
+command = "logic-gate.dashboard"
+
+[[keys.command]]
+key = "alt+shift+l"
+type = "plugin_action"
+command = "logic-gate.check"
+
+[[keys.command]]
+key = "alt+shift+s"
+type = "plugin_action"
+command = "logic-gate.send-violations"
+
 [ui.sidebar.agents]
 rows = [["state_icon", "machine", "workspace", "tab"], ["agent", "$gate"]]
 ```
 
-`lg approve` and `lg herdr-event` run detached, so any error they hit is raised as a herdr toast before they exit non-zero.
+`lg approve`, `lg herdr-event` and `lg herdr-action` run detached, so any error they hit is raised as a herdr toast before they exit non-zero.
 
 ## Limitations
 
