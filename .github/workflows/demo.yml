@@ -19,3 +19,5 @@ jobs:
           pip install pytest
       - name: Good agent passes, test-gaming agent is caught
         run: ./examples/retry-demo/run_demo.sh
+      - name: Local mode, trace hook and extractor fixtures
+        run: python -m pytest tests -q

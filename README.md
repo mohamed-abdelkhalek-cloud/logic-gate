@@ -62,34 +62,37 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 
 ## Use it in your repo
 
-1. Copy `core/rules.pl`, `core/run.pl` and `core/extract_facts.py` to `verify/`, and `core/conftest.py` to your repo root.
-2. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)), commit it and tag the commit.
-3. Tag tests: `@pytest.mark.criterion("ac1")`.
-4. After the agent finishes:
+1. Install: `scripts/install-local.sh <repo>` (local only: copies `core/` to `verify/` and `conftest.py` to the root, and git-ignores both via `.git/info/exclude`). To commit it instead, copy the same files by hand.
+2. Register `core/trace_hook.py` as a Claude Code hook (see [the guide](docs/guide.md#capturing-the-agent-trace)).
+3. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)) and freeze it: `python verify/freeze.py <slug> --src <your_src_dir>`.
+4. Tag tests: `@pytest.mark.criterion("ac1")`.
+5. After the agent finishes:
    ```bash
-   pytest
-   python verify/extract_facts.py --trace trace.jsonl --base <tag> --src <your_src_dir>
-   swipl verify/run.pl
+   pytest -m criterion <test dirs>
+   scripts/lg gate          # = verify/extract_facts.py --slug <slug> + swipl verify/run.pl
+   scripts/lg gate --run-tests   # runs the task's test command first, as the user
    ```
 
 To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
+
+To read the artifacts, `scripts/lg show | status | gate`. Under [herdr](https://herdr.dev), `herdr/` is a plugin that gates when the agent goes idle, and the guide lists popup keys and a sidebar badge.
 
 Full walkthrough and predicate reference: **[docs/guide.md](docs/guide.md)**.
 
 ## Status
 
-Early prototype: Python-only extraction, and the agent trace still has to be supplied by you.
+Early prototype: Python-only extraction. The trace comes from a Claude Code hook plus the pytest plugin, and `scripts/install-local.sh` sets up a repo without committing anything.
 
 ## Roadmap
 
-- [ ] Claude Code `PostToolUse` hook that writes the trace
+- [x] Claude Code `PostToolUse` hook that writes the trace
 - [ ] YAML spec front-end, compiled to Prolog facts
 - [ ] Language-agnostic extraction: tree-sitter, JUnit XML, lcov
 - [ ] Test-weakening detection (assertion count drops, deleted tests)
 - [ ] Public API stability and dependency policies
 - [ ] SARIF output, GitHub Action, pip package
 - [ ] Proof-tree explanations via a meta-interpreter; MCP server for "why did it fail?"
-- [ ] Fixture tests for the extractor
+- [x] Fixture tests for the extractor (`tests/`)
 
 ## Related work
 

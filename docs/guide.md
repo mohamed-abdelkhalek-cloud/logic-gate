@@ -63,10 +63,12 @@ Guidelines:
 |---|---|
 | `test(TestName, Criterion)` | `@pytest.mark.criterion` markers |
 | `test_result(TestName, passed\|failed)` | pytest outcome |
-| `changed_file(File)` | `git diff` against the base tag |
+| `changed_file(File)` | `git diff --no-renames` against the base, plus untracked files, minus files unchanged since freeze. Read-only: never stages. |
 | `imports(Module, Imported)` | Python AST, including function-local imports. `from pkg import sub` records both `pkg` and `pkg.sub`. |
 | `const(Module, Name, Value)` | module-level UPPERCASE constants (AST) |
-| `step(N, Tool, Arg)` | Nth tool call in the agent trace |
+| `step(N, Tool, Arg)` | Nth trace step: `edit` (hook) or `run_tests` (pytest) |
+| `run_by(N, Actor)` | who ran test step N: `agent` (inside Claude Code), `user` (`lg`) or `unknown`. Trace lines without an actor are `unknown`. |
+| `changed_since_tests(File)` | a file whose content differs from the work tree the tests ran on (`test_results.json`'s `tree`) |
 
 ### rules.pl (generic checks)
 
@@ -75,6 +77,7 @@ Each `violation(X)` clause is one kind of failure. Asking `violation(V)` returns
 **Criteria**
 - `criterion_untested(C)`: a `test` criterion has no test that is both tagged with it and passing.
 - `test_failed(T)`: any failing test.
+- `tests_not_rerun(F)`: file `F` changed after the tests ran, so the results do not describe the code. Re-run the tests. This works without a trace, for example after release or in CI.
 - `orphan_test(T)`: a test ran but isn't tagged with any criterion.
 - `unknown_criterion(T, C)`: a test is tagged with an id that isn't in the spec.
 - `policy_broken(C, P)`: a criterion's policy can't be proven.
@@ -88,10 +91,13 @@ Each `violation(X)` clause is one kind of failure. Asking `violation(V)` returns
 - `forbidden_import(A, B)`: the spec forbids it and the AST shows it.
 
 **TDD process** (from the trace)
-- `first_code_edit(N)`: the step number of the earliest edit under a `source_dir`. If there is none, the TDD rules don't fire.
+- `first_code_edit(N)`: the step number of the earliest edit under a `source_dir` that is not under a `test_dir` (tests may sit inside a package). If there is none, the TDD rules don't fire.
 - `code_before_test`: no test file was edited before the first code edit.
-- `no_red_phase`: no failing test run happened before the first code edit.
-- `edit_after_last_green(N, F)`: an edit with no passing test run after it.
+- `no_red_phase`: the agent ran no failing test run before the first code edit.
+- `no_agent_green`: the agent ran no passing test run after the first code edit.
+- `edit_after_last_green(N, F)`: an edit with no passing test run after it, by any actor.
+
+The red and green rules count only `run_by(N, agent)`. A run by the user can show that the code passes, but it cannot show that the agent worked test-first.
 
 **Report**
 - `status/3` builds each traceability line. `main/0` prints the table and the de-duplicated violations, and exits 1 if there are any.
@@ -114,10 +120,82 @@ The trace is JSONL with one tool call per line:
 
 ```json
 {"tool": "edit", "arg": "tests/test_fetch.py"}
-{"tool": "run_tests", "arg": "fail"}
+{"tool": "run_tests", "arg": "fail", "actor": "agent"}
 ```
 
-It must come from the harness, not from the model. In Claude Code, use a `PostToolUse` hook that maps `Edit`/`Write` calls to `edit <path>` and test-runner `Bash` calls to `run_tests pass|fail`. A ready-made hook script is on the roadmap.
+It must come from the harness, not from the model. Two writers append to `<git-dir>/logic-gate/<slug>/trace.jsonl` once `verify/freeze.py <slug>` has marked a task active:
+
+- **`core/trace_hook.py`** (Claude Code hook) appends one `edit` step per file whose content changed since the last record. It compares content snapshots of the work tree, so it catches edits made by any tool, including `sed -i` in a Bash call.
+- **`core/conftest.py`** appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green. Edits made before the run in the same shell command are appended first. The step records the actor: `$LG_ACTOR` if set (`lg` sets `user`), else `agent` when `$CLAUDECODE=1`, else `unknown`.
+
+The conftest also writes `build/test_results.json` as `{"tree": ..., "results": [...]}`. `tree` is the git tree id of the whole work tree when the session started, built in a copy of the index so the real index is not touched. The extractor compares it with the work tree at gate time.
+
+**Which tests to run.** The agent runs only the criterion tests: `pytest -m criterion <test dirs>`. A test without a marker is an `orphan_test`, and every pytest session overwrites `test_results.json` and adds a trace step. Run regression tests outside the gated work, or before the gate's final criterion run.
+
+Register the hook from the logic-gate checkout, not from a copy inside the gated repo, in `~/.claude/settings.json`:
+
+```json
+"hooks": {
+  "PostToolUse":        [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/core/trace_hook.py"}]}],
+  "PostToolUseFailure": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/core/trace_hook.py"}]}]
+}
+```
+
+The hook does nothing in a work tree with no active task. `PostToolUseFailure` matters because a Bash command that exits non-zero can still have changed files.
+
+The trace lives under the git dir, so it is out of the work tree and out of `git status`. An agent with shell access could still write there. The gate trusts the hook, not the agent, and the skill forbids touching `.git/logic-gate/`.
+
+### Local mode
+
+`scripts/install-local.sh <repo>` installs everything without committing it: `core/` goes to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. `freeze.py` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
+
+## Viewing the artifacts: `lg` and herdr
+
+`scripts/lg` reads the frozen task of the work tree in `--cwd` (default: the current directory):
+
+| Command | Does |
+|---|---|
+| `lg show` | Last verdict (or the approved spec, before the first gate), then the trace as a numbered timeline: test edits, code edits, red and green runs |
+| `lg gate [--run-tests]` | Runs the extractor and `swipl verify/run.pl`, saves the verdict in `<git-dir>/logic-gate/<slug>/last_gate.{txt,json}`, exits 0 or 1. `--run-tests` first runs `task.json`'s `test_cmd` on the spec's test dirs, as the user |
+| `lg status` | One line, e.g. `retry: green +1 edits · PASS (stale)`. *Stale* means the trace grew after the last gate |
+| `lg release` | Stops tracing and clears the herdr badge |
+| `lg hook` | Claude Code hook: the trace hook, plus the herdr badge |
+| `lg herdr-event` | herdr plugin event: gate when the task's agent goes idle; toast on FAIL |
+| `lg approve` | Run the tests (output in `last_tests.txt`), gate, then invoke hunk's `approve-commit` only on PASS |
+
+### herdr setup
+
+1. Point the Claude Code hook at `python3 /path/to/logic-gate/scripts/lg hook` (see above). The first herdr agent pane that acts after a freeze owns the task's badge; others in the same work tree do not overwrite it.
+2. `herdr plugin link /path/to/logic-gate/herdr`. Its only hook is `pane.agent_status_changed`: when the badge owner goes idle or done, and the trace has a test run that the last verdict has not seen, `lg` gates and toasts on FAIL.
+3. Add keys and the sidebar token to `~/.config/herdr/config.toml`, then `herdr server reload-config`:
+
+```toml
+[[keys.command]]
+key = "alt+g"
+type = "popup"
+command = "/path/to/logic-gate/scripts/lg show --color always --cwd \"$HERDR_ACTIVE_PANE_CWD\" 2>&1 | less -R"
+width = "90%"
+height = "90%"
+
+[[keys.command]]
+key = "alt+shift+g"
+type = "popup"
+command = "{ /path/to/logic-gate/scripts/lg gate --run-tests --cwd \"$HERDR_ACTIVE_PANE_CWD\"; echo \"[lg gate exited $?]\"; } 2>&1 | less -R"
+width = "90%"
+height = "90%"
+
+[[keys.command]]
+key = "alt+shift+c"
+type = "shell"
+command = "/path/to/logic-gate/scripts/lg approve --cwd \"$HERDR_ACTIVE_PANE_CWD\""
+
+[ui.sidebar.agents]
+rows = [["state_icon", "machine", "workspace", "tab"], ["agent", "$gate"]]
+```
+
+`lg approve` and `lg herdr-event` run detached, so any error they hit is raised as a herdr toast before they exit non-zero.
 
 ## Limitations
 

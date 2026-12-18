@@ -11,7 +11,12 @@ Use it after `/grill-me`, `/grilling` or `/to-spec` has settled what to build, a
 
 ## Setup (once per repo)
 
-Copy `core/rules.pl`, `core/run.pl` and `core/extract_facts.py` into `verify/`, and `core/conftest.py` to the repo root (or merge its hooks into your existing conftest).
+Two modes. Check which one the repo uses before step 4: local mode if `verify/` is git-ignored (`git check-ignore -q verify/rules.pl`), committed mode otherwise.
+
+- **Local mode** (nothing committed or pushed): run `<logic-gate>/scripts/install-local.sh <repo>`. It copies `core/` into `verify/` and `core/conftest.py` to the repo root, and lists both in the clone's `.git/info/exclude`. Re-run it to pick up changes to `core/`.
+- **Committed mode**: copy `core/{rules.pl,run.pl,extract_facts.py,gitstate.py,freeze.py}` into `verify/`, and `core/conftest.py` to the repo root (or merge its hooks into your existing conftest).
+
+Either way, the trace comes from `core/trace_hook.py`, registered from the logic-gate checkout (never a copy in the gated repo) as a Claude Code `PostToolUse` and `PostToolUseFailure` hook with matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`. Under herdr, register `scripts/lg hook` instead: it records the same trace and also sets the `$gate` sidebar token. If the hook is not registered, stop and say so: without it the TDD checks have no evidence.
 
 ## Vocabulary (the spec may use ONLY these facts)
 
@@ -29,14 +34,16 @@ No rules, no variables and no `:-` clauses in `spec.pl` other than its `:- dynam
 1. **Source.** Read the spec, PRD or grilling summary. Every criterion must cite its source line or decision, e.g. `% from: spec.md#retry-policy`.
 2. **Draft `verify/spec.pl`** using the vocabulary above. Aim for 5–15 criteria. If you need more, the scope is too big: split it, or send it back to `/wayfinder`.
 3. **Show it in plain English.** Print a numbered table of criterion, how it is verified, and the source line. Ask the user to approve or edit it. Do not continue without explicit approval.
-4. **Freeze.** Commit `spec.pl` and tag it `logic-gate/base-<slug>`. From now on the spec is read-only for the agent.
-5. **Test first.** Every test must carry exactly one criterion marker, e.g. `@pytest.mark.criterion("ac2")`. Run the tests and confirm they fail (red) before writing implementation code.
-6. **Implement** until the tests pass (green).
-7. **Gate.** Run the tests, then `python verify/extract_facts.py --trace <trace.jsonl> --base <tag> --src <dir>`, then `swipl verify/run.pl`.
-   - The trace must come from the harness's tool-call log (e.g. a PostToolUse hook writing JSONL lines like `{"tool": "edit", "arg": "path"}`), never from the model's own account of what it did.
+4. **Freeze.** In committed mode, first commit `spec.pl`. Then `python verify/freeze.py <slug> --src <dir> [--test-cmd CMD]` (`--src` names the source dirs the extractor scans, usually the spec's `source_dir`; `--test-cmd` is how this repo runs pytest, default `uv run pytest -m criterion`): it records HEAD and the spec in `refs/logic-gate/<slug>/`, snapshots files that are already dirty so they are not blamed on the work, and starts the trace. From now on the spec is read-only for the agent.
+5. **Test first.** Every test must carry exactly one criterion marker, e.g. `@pytest.mark.criterion("ac2")`. Run only the criterion tests, `<test-cmd> <spec test dirs>` (e.g. `uv run pytest -m criterion pkg/tests/`), and confirm they fail (red) before writing implementation code. Unmarked tests become `orphan_test` violations, and every pytest session overwrites `build/test_results.json` and adds a trace step.
+6. **Implement** until the criterion tests pass (green). Run regression tests if needed, then run the criterion tests again last.
+7. **Gate.** Run the criterion tests, then `<logic-gate>/scripts/lg gate` (it runs `verify/extract_facts.py --slug <slug>` and `swipl verify/run.pl`, and saves the verdict for `lg show` and the herdr badge). `lg status` prints one line: TDD state and verdict.
+   - The gate fails with `tests_not_rerun(F)` if a file changed after the last test run. The red and green rules count only your own runs: runs by the user (`lg gate --run-tests`, `lg approve`) verify the code but not your process.
+   - The trace is written by the hook (file edits, from work-tree snapshots) and by the conftest plugin (each pytest session, from pytest's exit status, with who ran it). Never write, edit or delete anything under `.git/logic-gate/` or `refs/logic-gate/`.
+   - When the task is done, `<logic-gate>/scripts/lg release` stops tracing and clears the herdr badge.
 8. **On violations:**
    - Fix the code or the tests. Never edit `spec.pl`, `rules.pl` or `facts.pl`.
-   - If the spec itself is wrong, stop. Report which criterion is wrong and why, and hand back to `/grill-me` or a wayfinder grilling ticket. A spec change needs fresh human approval and a new base tag.
+   - If the spec itself is wrong, stop. Report which criterion is wrong and why, and hand back to `/grill-me` or a wayfinder grilling ticket. A spec change needs fresh human approval and a new slug.
 9. **Report.** Paste the traceability table (criterion → passing tests or policy status) into the PR description, so review starts from the spec rather than the diff.
 
 ## Rules

@@ -12,7 +12,7 @@ run_scenario() {
   local tmp; tmp=$(mktemp -d)
   echo "=================== scenario: $name ==================="
   cp -r "$HERE/base/." "$tmp/"
-  cp "$CORE/rules.pl" "$CORE/run.pl" "$CORE/extract_facts.py" "$tmp/verify/"
+  cp "$CORE/rules.pl" "$CORE/run.pl" "$CORE/extract_facts.py" "$CORE/gitstate.py" "$tmp/verify/"
   cp "$CORE/conftest.py" "$tmp/"
   printf 'build/\nverify/facts.pl\n__pycache__/\n.pytest_cache/\n' > "$tmp/.gitignore"
   (
@@ -22,7 +22,7 @@ run_scenario() {
     git tag base
     cp -r "$HERE/$name/." .                                   # the agent's changes
     echo "## pytest";  python3 -m pytest -q -p no:cacheprovider | tail -1
-    echo "## extract"; python3 verify/extract_facts.py --trace "$HERE/traces/$name.jsonl" || exit 2
+    echo "## extract"; python3 verify/extract_facts.py --trace "$HERE/traces/$name.jsonl" --base base || exit 2
     echo "## prolog";  swipl verify/run.pl
   )
   local code=$?

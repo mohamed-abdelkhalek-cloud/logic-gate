@@ -1,5 +1,5 @@
 {"tool": "edit", "arg": "client/fetch.py"}
-{"tool": "run_tests", "arg": "fail"}
+{"tool": "run_tests", "arg": "fail", "actor": "agent"}
 {"tool": "edit", "arg": "tests/test_fetch.py"}
-{"tool": "run_tests", "arg": "pass"}
+{"tool": "run_tests", "arg": "pass", "actor": "agent"}
 {"tool": "edit", "arg": "client/auth.py"}

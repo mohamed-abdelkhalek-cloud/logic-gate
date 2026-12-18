@@ -1,0 +1,14 @@
+id = "logic-gate"
+name = "logic-gate"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Run the logic-gate check when an agent goes idle: update the $gate sidebar token and toast on FAIL."
+platforms = ["linux", "macos"]
+
+# Install: herdr plugin link /path/to/logic-gate/herdr   (no build step)
+# Event hooks run from this directory, so the relative path reaches scripts/lg.
+# lg ignores every event except pane_agent_status_changed to idle/done, and panes whose
+# work tree has no frozen task (verify/freeze.py) or no test run yet.
+[[events]]
+on = "pane.agent_status_changed"
+command = ["python3", "../scripts/lg", "herdr-event"]
