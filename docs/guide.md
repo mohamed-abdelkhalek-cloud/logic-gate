@@ -123,10 +123,10 @@ The trace is JSONL with one tool call per line:
 {"tool": "run_tests", "arg": "fail", "actor": "agent"}
 ```
 
-It must come from the harness, not from the model. Two writers append to `<git-dir>/logic-gate/<slug>/trace.jsonl` once `verify/freeze.py <slug>` has marked a task active:
+It must come from the harness, not from the model. Two writers append to `<git-dir>/logic-gate/<slug>/trace.jsonl` once `lg freeze <slug>` has marked a task active:
 
-- **`core/trace_hook.py`** (Claude Code hook) appends one `edit` step per file whose content changed since the last record. It compares content snapshots of the work tree, so it catches edits made by any tool, including `sed -i` in a Bash call.
-- **`core/conftest.py`** appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green. Edits made before the run in the same shell command are appended first. The step records the actor: `$LG_ACTOR` if set (`lg` sets `user`), else `agent` when `$CLAUDECODE=1`, else `unknown`.
+- **`lg hook`** (Claude Code hook) appends one `edit` step per file whose content changed since the last record. It compares content snapshots of the work tree, so it catches edits made by any tool, including `sed -i` in a Bash call.
+- **`conftest.py`** (installed at the repo root) appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green. Edits made before the run in the same shell command are appended first. The step records the actor: `$LG_ACTOR` if set (`lg` sets `user`), else `agent` when `$CLAUDECODE=1`, else `unknown`.
 
 The conftest also writes `build/test_results.json` as `{"tree": ..., "results": [...]}`. Each result has the test's name, its node id relative to the repo, its criteria and its outcome. `tree` is the git tree id of the whole work tree when the session started, built in a copy of the index so the real index is not touched. The extractor compares it with the work tree at gate time.
 
@@ -134,14 +134,14 @@ With `LG_UNRECORDED=1`, a session writes neither results nor a trace step. `lg c
 
 **Which tests to run.** The agent runs only the criterion tests: `pytest -m criterion <test dirs>`. A test without a marker is an `orphan_test`, and every pytest session overwrites `test_results.json` and adds a trace step. Run regression tests outside the gated work, or before the gate's final criterion run.
 
-Register the hook from the logic-gate checkout, not from a copy inside the gated repo, in `~/.claude/settings.json`:
+Register the hook in `~/.claude/settings.json`, from the logic-gate checkout or as the installed `lg hook`, never from a copy inside the gated repo:
 
 ```json
 "hooks": {
   "PostToolUse":        [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/core/trace_hook.py"}]}],
+                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/scripts/lg hook"}]}],
   "PostToolUseFailure": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/core/trace_hook.py"}]}]
+                          "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/scripts/lg hook"}]}]
 }
 ```
 
@@ -151,14 +151,16 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
 
 ### Local mode
 
-`scripts/install-local.sh <repo>` installs everything without committing it: `core/` goes to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. `freeze.py` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. It also keeps the whole work tree in `refs/logic-gate/<slug>/tree`, so `lg criterion` can show what changed in a test since then. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
+`lg install` installs everything without committing it: the rules and the extractor go to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. The repo keeps these copies, so upgrading `lg` does not change its rules until you run `lg install` again. `lg freeze` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. It also keeps the whole work tree in `refs/logic-gate/<slug>/tree`, so `lg criterion` can show what changed in a test since then. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
 
 ## Viewing the artifacts: `lg` and herdr
 
-`scripts/lg` reads a task of the work tree in `--cwd` (default: the current directory): `--slug`, else the active task, else the task released last. The released fallback prints a notice, because edits after a release are not in the trace. `lg approve` and the idle gate use the active task only.
+`lg` (installed, or `scripts/lg` in the checkout) reads a task of the work tree in `--cwd` (default: the current directory): `--slug`, else the active task, else the task released last. The released fallback prints a notice, because edits after a release are not in the trace. `lg approve` and the idle gate use the active task only.
 
 | Command | Does |
 |---|---|
+| `lg install` | Copies the gate into the repo and ignores it locally. Run it again to update the copies |
+| `lg freeze <slug> --src <dir>` | Freezes the approved spec and starts the trace. `--src` can repeat. `--test-cmd` is how the repo runs its criterion tests (default `uv run pytest -m criterion`), `--spec` the spec's path |
 | `lg show` | Last verdict (or the approved spec, before the first gate), then the trace as a numbered timeline: test edits, code edits, red and green runs |
 | `lg gate [--run-tests]` | Runs the extractor and `swipl verify/run.pl`, saves the verdict in `<git-dir>/logic-gate/<slug>/last_gate.{txt,json}`, exits 0 or 1. `--run-tests` first runs `task.json`'s `test_cmd` on the spec's test dirs, as the user |
 | `lg status` | One line, e.g. `retry: green +1 edits · PASS (stale) · TESTS STALE (1 changed)`. `(stale)` means the trace grew after the last gate. `TESTS STALE` means files changed after the last test run (checked live against `test_results.json`'s `tree`) |

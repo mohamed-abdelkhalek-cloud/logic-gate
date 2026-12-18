@@ -1,10 +1,5 @@
-"""Unit tests for core/testsource.py."""
-import sys
-
-from helpers import CORE
-
-sys.path.insert(0, str(CORE))
-import testsource  # noqa: E402
+"""Unit tests for logic_gate/testsource.py."""
+from logic_gate import testsource
 
 TEXT = '''\
 import pytest

@@ -51,9 +51,9 @@ facts.pl  (extracted: git, pytest, ├─► rules.pl (generic) ─► traceabil
            AST, agent trace)       ─┘
 ```
 
-- **`core/rules.pl`**: generic checks, reused unchanged for every task.
-- **`core/extract_facts.py`**: builds `facts.pl` from ground truth. The model never writes facts.
-- **`core/conftest.py`**: pytest plugin that records `@pytest.mark.criterion("acN")` tags and outcomes.
+- **`src/logic_gate/core/rules.pl`**: generic checks, reused unchanged for every task.
+- **`src/logic_gate/core/extract_facts.py`**: builds `facts.pl` from ground truth. The model never writes facts.
+- **`src/logic_gate/core/conftest.py`**: pytest plugin that records `@pytest.mark.criterion("acN")` tags and outcomes.
 - **`skills/logic-gate/SKILL.md`**: agent skill that drafts the spec, gets approval, freezes it, enforces test-first and runs the gate.
 
 What it checks: criterion → passing-test traceability, orphan and failing tests, protected files (including the spec itself), constants stated in the prompt, change scope, forbidden imports, and the TDD order from the trace.
@@ -62,26 +62,36 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 
 ## Use it in your repo
 
-1. Install: `scripts/install-local.sh <repo>` (local only: copies `core/` to `verify/` and `conftest.py` to the root, and git-ignores both via `.git/info/exclude`). To commit it instead, copy the same files by hand.
-2. Register `core/trace_hook.py` as a Claude Code hook (see [the guide](docs/guide.md#capturing-the-agent-trace)).
-3. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)) and freeze it: `python verify/freeze.py <slug> --src <your_src_dir>`.
+1. Install the tool from a checkout with `uv tool install <logic-gate>`, or call `<logic-gate>/scripts/lg` without installing anything. It needs Python 3.11+, git and SWI-Prolog. Then, in your repo, run `lg install` (local only: copies the gate to `verify/` and `conftest.py` to the root, and git-ignores both via `.git/info/exclude`). To commit it instead, copy the same files from `src/logic_gate/core/` by hand.
+2. Register `lg hook` as a Claude Code hook (see [the guide](docs/guide.md#capturing-the-agent-trace)).
+3. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)) and freeze it: `lg freeze <slug> --src <your_src_dir>`.
 4. Tag tests: `@pytest.mark.criterion("ac1")`.
 5. After the agent finishes:
    ```bash
    pytest -m criterion <test dirs>
-   scripts/lg gate          # = verify/extract_facts.py --slug <slug> + swipl verify/run.pl
-   scripts/lg gate --run-tests   # runs the task's test command first, as the user
+   lg gate          # = verify/extract_facts.py --slug <slug> + swipl verify/run.pl
+   lg gate --run-tests   # runs the task's test command first, as the user
    ```
 
 To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
 
-To read the artifacts, `scripts/lg show | status | gate | watch`. Under [herdr](https://herdr.dev), `herdr/` is a plugin with a live dashboard pane, a gate when the agent goes idle, an action that sends violations back to the agent, and clickable criterion links. The guide lists its keys and the sidebar badge.
+To read the artifacts, `lg show | status | gate | watch | criterion <id>`. Under [herdr](https://herdr.dev), `herdr/` is a plugin with a live dashboard pane, a gate when the agent goes idle, an action that sends violations back to the agent, and clickable criterion links. The guide lists its keys and the sidebar badge.
 
 Full walkthrough and predicate reference: **[docs/guide.md](docs/guide.md)**.
 
+## Development
+
+```bash
+uv sync
+uv run ruff check && uv run mypy && uv run pytest
+uv run ./examples/retry-demo/run_demo.sh
+```
+
+The package has no runtime dependencies, and `scripts/lg` must keep working under a bare `python3`. Files in `src/logic_gate/core/` are copied into gated repos, so they import each other by bare name.
+
 ## Status
 
-Early prototype: Python-only extraction. The trace comes from a Claude Code hook plus the pytest plugin, and `scripts/install-local.sh` sets up a repo without committing anything.
+Early prototype: Python-only extraction. The trace comes from a Claude Code hook plus the pytest plugin, and `lg install` sets up a repo without committing anything.
 
 ## Roadmap
 
@@ -90,7 +100,8 @@ Early prototype: Python-only extraction. The trace comes from a Claude Code hook
 - [ ] Language-agnostic extraction: tree-sitter, JUnit XML, lcov
 - [ ] Test-weakening detection (assertion count drops, deleted tests)
 - [ ] Public API stability and dependency policies
-- [ ] SARIF output, GitHub Action, pip package
+- [x] Installable package (`uv tool install`)
+- [ ] SARIF output, GitHub Action, PyPI release
 - [ ] Proof-tree explanations via a meta-interpreter; MCP server for "why did it fail?"
 - [x] Fixture tests for the extractor (`tests/`)
 

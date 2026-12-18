@@ -11,6 +11,7 @@ from helpers import (
     CODE,
     CORE,
     LG,
+    LG_BIN,
     SPEC,
     TEST,
     changed,
@@ -20,6 +21,7 @@ from helpers import (
     git,
     hook,
     no_results,
+    release,
     run_tests,
     sh,
     steps,
@@ -40,6 +42,16 @@ def test_install_refuses_tracked_conftest(tmp_path: pathlib.Path) -> None:
     git(tmp_path, "commit", "-qm", "base")
     res = sh(tmp_path, str(LG / "scripts" / "install-local.sh"), str(tmp_path), check=False)
     assert res.returncode == 1 and "tracked" in res.stderr
+
+
+def test_reinstall_updates_copies_and_keeps_the_exclude_file(repo: pathlib.Path) -> None:
+    exclude = repo / ".git" / "info" / "exclude"
+    before = exclude.read_text()
+    (repo / "verify" / "rules.pl").write_text("% stale\n")
+    sh(repo, str(LG / "scripts" / "install-local.sh"), str(repo))
+    assert (repo / "verify" / "rules.pl").read_text() == (CORE / "rules.pl").read_text()
+    assert (repo / "verify" / "spec.pl").read_text() == SPEC
+    assert exclude.read_text() == before
 
 
 # ---------- changed files: read-only, untracked, renames, baseline ----------
@@ -89,8 +101,8 @@ def test_missing_src_dir_fails_loudly(repo: pathlib.Path) -> None:
 
 def test_refreeze_same_slug_is_refused(repo: pathlib.Path) -> None:
     freeze(repo)
-    sh(repo, sys.executable, "verify/freeze.py", "--release", "t1")
-    res = sh(repo, sys.executable, "verify/freeze.py", "t1", "--src", "pkg", check=False)
+    release(repo)
+    res = sh(repo, sys.executable, str(LG_BIN), "freeze", "t1", "--src", "pkg", check=False)
     assert res.returncode != 0 and "new slug" in res.stderr
 
 
