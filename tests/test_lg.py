@@ -2,11 +2,16 @@
 
 herdr is replaced by a stub on $HERDR_BIN_PATH that logs its argv and answers `pane get`.
 """
+import contextlib
 import json
 import os
 import pathlib
+import pty
+import select
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 from helpers import CODE, LG, TEST, freeze, run_tests, sh, steps, write
@@ -297,16 +302,113 @@ def test_criterion_ids_are_links_when_coloured(repo: pathlib.Path) -> None:
     tdd_flow(repo)
     out = lg(repo, "show", "--color", "always").stdout
     assert "\033]8;;logic-gate://criterion/ac1?root=" in out
+    lg(repo, "gate")  # coloured verdict rows are links too
+    out = lg(repo, "show", "--color", "always").stdout
+    assert "\033[32m\033]8;;logic-gate://criterion/ac1?root=" in out
     assert "logic-gate://" not in lg(repo, "show", "--color", "never").stdout
 
 
-def test_criterion_lists_tests_and_marker_places(repo: pathlib.Path) -> None:
+def test_criterion_shows_test_code_and_outcome(repo: pathlib.Path) -> None:
     tdd_flow(repo)
     out = lg(repo, "criterion", "ac1", "--color", "never").stdout
-    assert "passed  test_double" in out
-    assert "pkg/tests/test_mod.py:4:" in out
+    assert "[1] ✓ 1 passed  test_double  pkg/tests/test_mod.py:5  new since freeze" in out
+    assert "    6 ▸     assert double(2) == 4" in out
+    assert "Marker also at" not in out  # the only marker is in the code shown
     res = lg(repo, "criterion", "ac9")
     assert res.returncode == 1 and "criteria: ac1, ac2" in res.stderr
+
+
+CLASS_TEST = """\
+import pytest
+from pkg.mod import double
+
+@pytest.mark.criterion("ac1")
+class TestDouble:
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_it(self, n):
+        assert double(n) == 2
+"""
+
+
+def test_criterion_groups_cases_and_finds_class_markers(repo: pathlib.Path) -> None:
+    freeze(repo)
+    write(repo, "pkg/mod.py", CODE)
+    write(repo, "pkg/tests/test_mod.py", CLASS_TEST)
+    run_tests(repo)
+    out = lg(repo, "criterion", "ac1").stdout
+    assert "[1] ✗ 1 passed, 1 failed  TestDouble::test_it  pkg/tests/test_mod.py:7" in out
+    assert "failed: test_it[2]" in out and "[2]  " not in out
+    assert "pkg/tests/test_mod.py:4:@pytest.mark.criterion" in out
+
+
+def test_criterion_flags_a_test_weakened_since_freeze(repo: pathlib.Path) -> None:
+    (repo / "pkg" / "mod.py").write_text(CODE)
+    (repo / "pkg" / "tests" / "test_mod.py").write_text(TEST)  # untracked at freeze
+    freeze(repo)
+    run_tests(repo)
+    assert "unchanged since freeze" in lg(repo, "criterion", "ac1").stdout
+    write(repo, "pkg/tests/test_mod.py", TEST.replace("== 4", "is not None"))
+    out = lg(repo, "criterion", "ac1").stdout
+    assert "CHANGED since freeze" in out and "Outcomes are stale: 1 files" in out
+
+
+def test_criterion_refuses_results_without_node_ids(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    path = repo / "build" / "test_results.json"
+    doc = json.loads(path.read_text())
+    del doc["results"][0]["nodeid"]
+    path.write_text(json.dumps(doc))
+    res = lg(repo, "criterion", "ac1")
+    assert res.returncode == 1 and "older conftest.py" in res.stderr
+
+
+def review(repo: pathlib.Path, keys: list[tuple[str, str]], env: dict[str, str]) -> str:
+    """Drive `lg criterion ac1` on a pty: after each expected text, type its keys."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ.update(env)
+        os.execv(sys.executable, [sys.executable, str(LG_BIN), "criterion", "ac1",
+                                  "--cwd", str(repo)])
+    out, seen, deadline = "", 0, time.monotonic() + 60
+    try:
+        for expected, typed in keys:
+            while expected not in out[seen:]:
+                ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
+                assert ready, f"timed out waiting for {expected!r} in {out[seen:]!r}"
+                out += os.read(fd, 65536).decode(errors="replace")
+            seen = len(out)
+            os.write(fd, typed.encode())
+        with contextlib.suppress(OSError):  # Linux: EIO once the child closes the pty
+            while chunk := os.read(fd, 65536):
+                out += chunk.decode(errors="replace")
+    except BaseException:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        raise
+    finally:
+        os.close(fd)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0, out
+    return out
+
+
+def test_review_keys_edit_diff_and_rerun(repo: pathlib.Path, tmp_path_factory) -> None:
+    tdd_flow(repo)
+    tmp = tmp_path_factory.mktemp("editor")
+    editor = tmp / "hx"
+    editor.write_text(f"#!/bin/sh\necho \"$@\" > '{tmp}/args'\n")
+    editor.chmod(0o755)
+    results = (repo / "build" / "test_results.json").read_text()
+    before = steps(repo)
+    footer = "q close"
+    out = review(repo, [(footer, "1"), (footer, "d"), (footer, "r"),
+                        ("[Enter to go back]", "\n"), ("rerun passed; not recorded", "9"),
+                        ("failed: no test [9]", "q")],
+                 {"VISUAL": str(editor), "GIT_PAGER": "cat", "TERM": "xterm"})
+    assert (tmp / "args").read_text().strip() == f"{repo}/pkg/tests/test_mod.py:5"
+    assert "new file mode" in out and "1 passed" in out
+    assert (repo / "build" / "test_results.json").read_text() == results
+    assert steps(repo) == before
 
 
 def test_dashboard_action_opens_a_split_on_the_work_tree(repo: pathlib.Path,

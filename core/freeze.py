@@ -3,8 +3,8 @@
     python verify/freeze.py <slug> --src <dir> [--src <dir>] [--test-cmd CMD]   # after approval
     python verify/freeze.py --release <slug>  # stop tracing once the task is done
 
-Freezing records the current HEAD and the spec's content in local refs, snapshots
-the work tree (so files that were already dirty or untracked are not blamed on the
+Freezing records the current HEAD, the spec's content and the whole work tree in
+local refs, snapshots the work tree (so files that were already dirty or untracked are not blamed on the
 agent), starts an empty trace and marks the task active for the trace hook. A spec
 change needs fresh approval and a new slug.
 
@@ -44,7 +44,9 @@ def freeze(root: pathlib.Path, slug: str, spec: pathlib.Path, src: list[str],
 
     head = gitstate.git(root, "rev-parse", "--verify", "HEAD^{commit}").strip()
     blob = gitstate.git(root, "hash-object", "-w", "--", str(spec)).strip()
+    tree = gitstate.worktree_tree(root)
     gitstate.git(root, "update-ref", gitstate.base_ref(slug), head)
+    gitstate.git(root, "update-ref", gitstate.tree_ref(slug), tree)
     gitstate.git(root, "update-ref", gitstate.spec_ref(slug), blob)
 
     task = gitstate.task_dir(root, slug)

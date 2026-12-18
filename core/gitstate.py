@@ -16,6 +16,7 @@ Per-task state lives under the git dir, outside the work tree:
 and in refs (never pushed by a plain `git push`):
     refs/logic-gate/<slug>/base                commit the task started from
     refs/logic-gate/<slug>/spec                blob of the approved spec.pl
+    refs/logic-gate/<slug>/tree                tree of the whole work tree at freeze
 """
 import contextlib
 import fcntl
@@ -57,6 +58,22 @@ def base_ref(slug: str) -> str:
 
 def spec_ref(slug: str) -> str:
     return f"refs/logic-gate/{slug}/spec"
+
+
+def tree_ref(slug: str) -> str:
+    return f"refs/logic-gate/{slug}/tree"
+
+
+def frozen_tree(root: pathlib.Path, slug: str) -> str | None:
+    """Tree id of the work tree at freeze; None for a task frozen by an older freeze.py."""
+    return git(root, "for-each-ref", "--format=%(objectname)", tree_ref(slug)).strip() or None
+
+
+def file_in_tree(root: pathlib.Path, tree: str, path: str) -> str | None:
+    """Text of `path` in `tree`, or None when the tree has no such file."""
+    entry = git(root, "ls-tree", "--full-tree", "--format=%(objectname)", tree, "--",
+                f":(literal){path}").strip()
+    return git(root, "cat-file", "blob", entry) if entry else None
 
 
 def active_slug(root: pathlib.Path) -> str | None:

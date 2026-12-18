@@ -6,7 +6,8 @@
                                             save the verdict
     lg status                               one line: TDD state, verdict, test freshness
     lg watch   [--once]                     live dashboard (herdr pane): keys r g s q
-    lg criterion <id>                       one criterion: its tests, outcomes, marker places
+    lg criterion <id> [--once]              review one criterion: its tests' code and outcomes;
+                                            keys 1-9 d r q (--once or a pipe: print only)
     lg release                              stop tracing and clear the herdr badge
     lg hook                                 Claude Code hook: record the trace, update the badge
     lg herdr-event                          herdr plugin event: gate when the task's agent idles
@@ -30,11 +31,13 @@ import os
 import pathlib
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import termios
+import textwrap
 import tty
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -44,6 +47,7 @@ from typing import Any
 LG = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LG / "core"))
 import gitstate  # noqa: E402
+import testsource  # noqa: E402
 import trace_hook  # noqa: E402
 
 BADGE_SOURCE = "logic-gate"
@@ -225,15 +229,19 @@ def status_line(task: Task) -> str:
 
 def test_command(task: Task) -> list[str]:
     """task.json's test_cmd plus the approved spec's test dirs."""
+    test_dirs = spec_layout(task).test_dirs
+    if not test_dirs:
+        raise SystemExit(f"the spec of '{task.slug}' names no test_dir/1: nothing to run")
+    return [*base_test_command(task), *test_dirs]
+
+
+def base_test_command(task: Task) -> list[str]:
     config = task.config()
     if "test_cmd" not in config:
         raise SystemExit(f"task '{task.slug}' has no test_cmd in {task.dir / 'task.json'} "
                          '(frozen by an older freeze.py): add e.g. "test_cmd": '
                          '["uv", "run", "pytest", "-m", "criterion"]')
-    test_dirs = spec_layout(task).test_dirs
-    if not test_dirs:
-        raise SystemExit(f"the spec of '{task.slug}' names no test_dir/1: nothing to run")
-    return [*config["test_cmd"], *test_dirs]  # type: ignore[misc]
+    return list(config["test_cmd"])  # type: ignore[call-overload]
 
 
 def run_tests(task: Task, log: pathlib.Path | None) -> None:
@@ -413,8 +421,8 @@ def render_show(task: Task, style: Style) -> str:
         out.append(style.paint(f"── Last gate {gate['at']} ──", "bold"))
         for line in (task.dir / "last_gate.txt").read_text().splitlines():
             color = gate_line_color(line)
-            text = style.paint(line, color) if color else line
-            out.append(link_ids(task, layout, style, text))
+            text = link_ids(task, layout, style, line)  # before paint: \b needs a bare id
+            out.append(style.paint(text, color) if color else text)
     out += ["", style.paint(f"── Trace ({len(trace)} steps) ──", "bold")]
     out += trace_lines(layout, style, list(enumerate(trace, 1)))
     return "\n".join(out)
@@ -429,29 +437,253 @@ def test_results(task: Task) -> list[dict[str, Any]]:
     return doc["results"] if isinstance(doc, dict) else doc
 
 
-def render_criterion(task: Task, cid: str, style: Style) -> str:
+def criterion_state(task: Task, cid: str, how: str) -> tuple[str, str]:
+    """(state, colour) now: tests from the current results, policies from the last gate."""
+    if how == "test":
+        outcomes = [r["outcome"] for r in test_results(task) if cid in r["criteria"]]
+        failed, passed = outcomes.count("failed"), outcomes.count("passed")
+        return (f"✗ {failed} failed", "red") if failed else \
+            (f"✓ {passed} passed", "green") if passed else ("· no test", "yellow")
+    report = task.dir / "last_gate.txt"
+    match = re.search(rf"^{re.escape(cid)}\s+(\S+)", report.read_text(), re.M) \
+        if report.exists() else None
+    if match is None:
+        return "· gate not run", "yellow"
+    return ("✓ holds", "green") if match.group(1).startswith("holds(") else ("✗ broken", "red")
+
+
+@dataclass(frozen=True)
+class CriterionTest:
+    """One test function tagged with the criterion; parametrized cases are grouped."""
+    path: str
+    names: list[str]                # class path, then function name
+    cases: list[dict[str, Any]]     # its entries in test_results.json
+    source: testsource.TestSource | None
+    note: str                       # change since freeze, or why there is no source
+
+    @property
+    def line(self) -> int:
+        return self.source.def_line if self.source else 1
+
+
+def since_freeze(task: Task, path: str, names: list[str],
+                 source: testsource.TestSource) -> str:
+    tree = gitstate.frozen_tree(task.root, task.slug)
+    if tree is None:
+        return "no freeze snapshot (older freeze.py)"
+    text = gitstate.file_in_tree(task.root, tree, path)
+    try:
+        before = testsource.find_test(text, names) if text is not None else None
+    except SyntaxError:
+        return "file did not parse at freeze"
+    if before is None:
+        return "new since freeze"
+    return "unchanged since freeze" if before.lines == source.lines else "CHANGED since freeze"
+
+
+def criterion_tests(task: Task, cid: str) -> list[CriterionTest]:
+    """The tests of the last recorded run tagged `cid`, with their source as it is now."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for result in test_results(task):
+        if cid not in result["criteria"]:
+            continue
+        if "nodeid" not in result:
+            raise SystemExit("build/test_results.json has no test node ids: it was written by "
+                             "an older conftest.py; re-run install-local.sh, then the tests")
+        path, names = testsource.split_nodeid(result["nodeid"])
+        groups.setdefault("::".join([path, *names]), []).append(result)
+    tests = []
+    for key, cases in groups.items():
+        path, names = testsource.split_nodeid(key)
+        source, note = None, "file is gone"
+        if (task.root / path).is_file():
+            try:
+                source = testsource.find_test((task.root / path).read_text(), names)
+                note = since_freeze(task, path, names, source) if source else \
+                    "not defined in this file now"
+            except SyntaxError as err:
+                note = f"file does not parse: {err}"
+        tests.append(CriterionTest(path, names, cases, source, note))
+    return tests
+
+
+def marker_places(task: Task, cid: str, test_dirs: list[str],
+                  shown: list[CriterionTest]) -> list[str]:
+    """Places that name the criterion's marker outside the tests already shown."""
+    if not test_dirs:
+        return []
+    grep = subprocess.run(["git", "grep", "--untracked", "-n", "-F",
+                           "-e", f'criterion("{cid}")', "-e", f"criterion('{cid}')",
+                           "--", *test_dirs], cwd=task.root, capture_output=True, text=True)
+    if grep.returncode not in (0, 1):  # 1: no match
+        raise SystemExit(f"git grep failed: {grep.stderr}")
+    spans = [(t.path, t.source.first, t.source.last) for t in shown if t.source]
+
+    def is_shown(place: str) -> bool:
+        path, line, _ = place.split(":", 2)
+        return any(path == p and first <= int(line) <= last for p, first, last in spans)
+
+    return [place for place in grep.stdout.splitlines() if not is_shown(place)]
+
+
+def criterion_test_lines(number: int, test: CriterionTest, style: Style) -> list[str]:
+    outcomes = [c["outcome"] for c in test.cases]
+    ok = all(o == "passed" for o in outcomes)
+    counts = ", ".join(f"{outcomes.count(o)} {o}" for o in dict.fromkeys(outcomes))
+    place = f"{test.path}:{test.line}" if test.source else test.path
+    key = f"[{number}]" if number <= 9 else "   "
+    out = [f"{key} {style.paint(('✓' if ok else '✗') + ' ' + counts, 'green' if ok else 'red')}  "
+           f"{style.paint('::'.join(test.names), 'bold')}  {place}  "
+           f"{style.paint(test.note, 'dim' if test.note.startswith('unchanged') else 'yellow')}"]
+    if len(test.cases) > 1:
+        out += [style.paint(f"      {c['outcome']}: {c['test']}", "red")
+                for c in test.cases if c["outcome"] != "passed"]
+    if test.source:
+        for n, line in enumerate(test.source.lines, test.source.first):
+            asserts = n in test.source.asserts
+            out.append(f"{n:>5} {style.paint('▸ ' + line, 'cyan') if asserts else '  ' + line}")
+    return [*out, ""]
+
+
+def render_criterion(task: Task, cid: str, style: Style, width: int) -> str:
     layout = spec_layout(task)
     rows = [c for c in layout.criteria if c[0] == cid]
     if not rows:
         known = ", ".join(c[0] for c in layout.criteria)
         raise SystemExit(f"'{cid}' is not a criterion of '{task.slug}' (criteria: {known})")
     _, how, desc = rows[0]
-    out = [style.paint(f"{cid} · {how} · task {task.slug}", "bold"), desc, ""]
-    tests = [r for r in test_results(task) if cid in r["criteria"]]
-    out.append(style.paint(f"── Last test run: {len(tests)} tests tagged {cid} ──", "bold"))
-    out += [style.paint(f"  {r['outcome']:<7} {r['test']}",
-                        "green" if r["outcome"] == "passed" else "red") for r in tests]
-    if layout.test_dirs:
-        grep = subprocess.run(["git", "grep", "--untracked", "-n", "-F",
-                               "-e", f'criterion("{cid}")', "-e", f"criterion('{cid}')",
-                               "--", *layout.test_dirs], cwd=task.root, capture_output=True,
-                              text=True)
-        if grep.returncode not in (0, 1):  # 1: no match
-            raise SystemExit(f"git grep failed: {grep.stderr}")
-        found = grep.stdout
-        out += ["", style.paint("── Where the marker is ──", "bold")]
-        out += [f"  {line}" for line in found.splitlines()] or ["  (no marker found)"]
-    return "\n".join(out)
+    state, color = criterion_state(task, cid, how)
+    out = [style.paint(f"{cid} · {how} · task {task.slug}", "bold") + "  "
+           + style.paint(state, color), *textwrap.wrap(desc, width), ""]
+    stale = stale_files(task)
+    if stale:
+        out += [style.paint(f"Outcomes are stale: {len(stale)} files changed since the last "
+                            "recorded run", "yellow"), ""]
+    tests = criterion_tests(task, cid)
+    for number, test in enumerate(tests, 1):
+        out += criterion_test_lines(number, test, style)
+    if how == "test" and not tests:
+        out += ["No test tagged with it in the last recorded run.", ""]
+    places = marker_places(task, cid, layout.test_dirs, tests)
+    if places:
+        out.append(style.paint("── Marker also at ──", "bold"))
+        out += [f"  {place}" for place in places]
+    return "\n".join(out).rstrip("\n")
+
+
+# ---------- reviewing a criterion (herdr overlay) ----------
+
+CRITERION_KEYS = "1-9 edit test · d diff since freeze · r rerun these tests · ↑↓ scroll · q close"
+# How editors take a line number; anything not listed gets vi's `+LINE FILE`.
+FILE_COLON_LINE: dict[str, list[str]] = {"hx": [], "helix": [], "zed": [], "subl": [],
+                                         "code": ["--goto"], "codium": ["--goto"],
+                                         "cursor": ["--goto"]}
+
+
+def editor_command(path: pathlib.Path, line: int) -> list[str]:
+    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "")
+    if not editor:
+        raise SystemExit("set $VISUAL or $EDITOR to open tests")
+    flags = FILE_COLON_LINE.get(pathlib.Path(editor[0]).name)
+    if flags is None:
+        return [*editor, f"+{line}", str(path)]
+    return [*editor, *flags, f"{path}:{line}"]
+
+
+def run_in_terminal(cmd: list[str], cwd: pathlib.Path, env: dict[str, str]) -> int:
+    try:
+        return subprocess.run(cmd, cwd=cwd, env={**os.environ, **env}).returncode
+    except FileNotFoundError as err:
+        raise SystemExit(f"cannot run {cmd[0]}: {err.strerror}") from err
+
+
+def edit_test(task: Task, tests: list[CriterionTest], number: int) -> str:
+    if number > len(tests):
+        raise SystemExit(f"no test [{number}]")
+    test = tests[number - 1]
+    path = task.root / test.path
+    if not path.is_file():
+        raise SystemExit(f"{test.path} is gone")
+    cmd = editor_command(path, test.line)
+    code = run_in_terminal(cmd, task.root, {})
+    if code != 0:
+        raise SystemExit(f"{cmd[0]} exited {code}")
+    return ""
+
+
+def diff_tests(task: Task, tests: list[CriterionTest]) -> str:
+    """The test files' changes since the freeze, in git's configured pager."""
+    if not tests:
+        raise SystemExit("no tests to diff")
+    tree = gitstate.frozen_tree(task.root, task.slug)
+    if tree is None:
+        raise SystemExit(f"task '{task.slug}' was frozen by an older freeze.py, which kept no "
+                         "work-tree snapshot: no diff")
+    now = gitstate.worktree_tree(task.root)
+    files = sorted({t.path for t in tests} & set(gitstate.changed_since(task.root, tree, now)))
+    if not files:
+        return "test files unchanged since freeze"
+    code = run_in_terminal(["git", "--literal-pathspecs", "diff", tree, now, "--", *files],
+                           task.root, {"LESS": "-R"})  # git's default -F would not wait
+    if code != 0:
+        raise SystemExit(f"git diff exited {code}")
+    return ""
+
+
+def rerun_tests(task: Task, tests: list[CriterionTest]) -> str:
+    """Run only these tests, unrecorded: a partial run must not replace the full results."""
+    if not tests:
+        raise SystemExit("no tests to run")
+    cmd = [*base_test_command(task),
+           *dict.fromkeys("::".join([t.path, *t.names]) for t in tests)]
+    print(f"$ {shlex.join(cmd)}", flush=True)
+    code = run_in_terminal(cmd, task.root, {"LG_ACTOR": "user", "LG_UNRECORDED": "1"})
+    input("\n[Enter to go back] ")
+    result = {0: "passed", 1: "FAILED"}.get(code, f"could not run (exit {code})")
+    return f"rerun {result}; not recorded: use lg gate --run-tests for the gate"
+
+
+def criterion_action(task: Task, cid: str, key: str) -> str:
+    tests = criterion_tests(task, cid)
+    if key == "d":
+        return diff_tests(task, tests)
+    if key == "r":
+        return rerun_tests(task, tests)
+    return edit_test(task, tests, int(key))
+
+
+def scroll_steps(page: int) -> dict[str, int]:
+    return {"j": 1, "\033[B": 1, "\033OB": 1, "k": -1, "\033[A": -1, "\033OA": -1,
+            " ": page, "\033[6~": page, "b": -page, "\033[5~": -page}
+
+
+def review_criterion(task: Task, cid: str, style: Style) -> int:
+    top, message, lines = 0, "", []
+    with cbreak() as saved:
+        while True:
+            size = shutil.get_terminal_size()
+            if not lines:
+                lines = render_criterion(task, cid, style, size.columns).splitlines()
+            page = max(1, size.lines - 2)
+            top = max(0, min(top, len(lines) - page))
+            # ?7l: cut long lines instead of wrapping them, so the page height holds
+            sys.stdout.write("\033[?7l\033[2J\033[H" + "\n".join(
+                [*lines[top:top + page], "", style.paint(message, "yellow") if message
+                 else style.paint(CRITERION_KEYS, "dim")]) + "\033[?7h")
+            sys.stdout.flush()
+            key, message = read_key(None), ""
+            steps = scroll_steps(page)
+            if key == "q":
+                return 0
+            if key in steps:
+                top += steps[key]
+            elif key in ("d", "r") or (len(key) == 1 and key in "123456789"):
+                with cooked(saved):
+                    try:
+                        message = criterion_action(task, cid, key)
+                    except SystemExit as err:  # show it and stay open
+                        message = f"[{key}] failed: {err.code}"
+                lines = []
 
 
 # ---------- live dashboard (herdr pane) ----------
@@ -460,22 +692,9 @@ DASHBOARD_KEYS = "r run tests + gate · g gate · s send violations to the agent
 
 
 def criterion_rows(task: Task, layout: Layout, style: Style) -> list[str]:
-    """Each criterion's state now: tests from the current results, policies from the last gate."""
-    results, gate_text = test_results(task), ""
-    if (task.dir / "last_gate.txt").exists():
-        gate_text = (task.dir / "last_gate.txt").read_text()
     out = []
     for cid, how, desc in layout.criteria:
-        if how == "test":
-            outcomes = [r["outcome"] for r in results if cid in r["criteria"]]
-            failed, passed = outcomes.count("failed"), outcomes.count("passed")
-            state, color = (f"✗ {failed} failed", "red") if failed else \
-                (f"✓ {passed} passed", "green") if passed else ("· no test", "yellow")
-        else:
-            match = re.search(rf"^{re.escape(cid)}\s+(\S+)", gate_text, re.M)
-            held = match is not None and match.group(1).startswith("holds(")
-            state, color = ("✓ holds", "green") if held else \
-                ("✗ broken", "red") if match else ("· gate not run", "yellow")
+        state, color = criterion_state(task, cid, how)
         out.append(f"  {link_ids(task, layout, style, f'{cid:<6}')}"
                    f"{style.paint(f'{state:<14}', color)} {desc[:70]}")
     return out
@@ -524,22 +743,43 @@ def dashboard_state(root: pathlib.Path, slug: str | None) -> tuple[object, ...]:
 
 
 @contextlib.contextmanager
-def cbreak() -> Iterator[None]:
-    """Single keypresses without Enter, cursor hidden; restored on exit."""
+def cbreak() -> Iterator[list[Any]]:
+    """Single keypresses without Enter, cursor hidden; restored on exit.
+
+    Yields the terminal's earlier settings, for cooked().
+    """
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     tty.setcbreak(fd)
     sys.stdout.write("\033[?25l")
     try:
-        yield
+        yield saved
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
         sys.stdout.write("\033[?25h\n")
 
 
-def read_key(timeout: float) -> str:
-    ready, _, _ = select.select([sys.stdin], [], [], timeout)
-    return sys.stdin.read(1) if ready else ""
+@contextlib.contextmanager
+def cooked(saved: list[Any]) -> Iterator[None]:
+    """Inside cbreak(): lend the terminal, as it was, to a child program."""
+    fd = sys.stdin.fileno()
+    termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    sys.stdout.write("\033[2J\033[H\033[?25h")
+    sys.stdout.flush()
+    try:
+        yield
+    finally:
+        tty.setcbreak(fd)
+        sys.stdout.write("\033[?25l")
+
+
+def read_key(timeout: float | None) -> str:
+    """One keypress (an arrow key is one escape sequence); "" on timeout, "q" at end of input."""
+    fd = sys.stdin.fileno()
+    ready, _, _ = select.select([fd], [], [], timeout)
+    if not ready:
+        return ""
+    return os.read(fd, 16).decode(errors="replace") or "q"
 
 
 def check(task: Task, tests: bool) -> str:
@@ -616,7 +856,10 @@ def cmd_show(args: argparse.Namespace) -> int:
 def cmd_criterion(args: argparse.Namespace) -> int:
     if not args.target:
         raise SystemExit("usage: lg criterion <id>")
-    print(render_criterion(find_task(args.cwd, args.slug), args.target, style_for(args.color)))
+    task, style = find_task(args.cwd, args.slug), style_for(args.color)
+    if sys.stdin.isatty() and sys.stdout.isatty() and not args.once:
+        return review_criterion(task, args.target, style)
+    print(render_criterion(task, args.target, style, shutil.get_terminal_size().columns))
     return 0
 
 
@@ -809,7 +1052,7 @@ def main() -> int:
     ap.add_argument("--slug")
     ap.add_argument("--color", choices=["auto", "always", "never"], default="auto")
     ap.add_argument("--quiet", action="store_true", help="gate: print only the status line")
-    ap.add_argument("--once", action="store_true", help="watch: render once and exit")
+    ap.add_argument("--once", action="store_true", help="watch, criterion: print once and exit")
     ap.add_argument("--run-tests", action="store_true",
                     help="gate: run task.json's test_cmd on the spec's test dirs first")
     args = ap.parse_args()

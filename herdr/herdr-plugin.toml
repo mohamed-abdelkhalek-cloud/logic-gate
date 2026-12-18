@@ -47,7 +47,7 @@ command = ["sh", "-c", "exec python3 \"$HERDR_PLUGIN_ROOT/../scripts/lg\" watch 
 id = "criterion"
 title = "logic-gate criterion"
 placement = "overlay"
-command = ["sh", "-c", "python3 \"$HERDR_PLUGIN_ROOT/../scripts/lg\" criterion \"$LG_CRITERION\" --slug \"$LG_SLUG\" --cwd \"$LG_CWD\" --color always 2>&1 | less -R"]
+command = ["sh", "-c", "python3 \"$HERDR_PLUGIN_ROOT/../scripts/lg\" criterion \"$LG_CRITERION\" --slug \"$LG_SLUG\" --cwd \"$LG_CWD\" || { echo '[Enter to close]'; read -r _; }"]
 
 [[link_handlers]]
 id = "criterion"

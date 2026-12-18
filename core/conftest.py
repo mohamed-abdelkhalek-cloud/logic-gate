@@ -10,6 +10,9 @@ own exit status (0 is pass; failures, errors, interrupts and "no tests" are fail
 with the actor who ran it: $LG_ACTOR when set (lg sets "user"), else "agent" inside
 Claude Code ($CLAUDECODE=1), else "unknown". Files changed since the last record
 are appended first, so edits made in the same shell command keep their order.
+
+With $LG_UNRECORDED=1 (lg's rerun of one criterion) the session writes no results and
+no trace step: a partial run must not replace the results of the full criterion run.
 """
 import json
 import os
@@ -35,6 +38,12 @@ def actor() -> str:
     return "agent" if os.environ.get("CLAUDECODE") == "1" else "unknown"
 
 
+def repo_nodeid(item: pytest.Item) -> str:
+    """The item's node id with its path relative to the repo, not to pytest's rootdir."""
+    path = item.path.resolve().relative_to(ROOT).as_posix()
+    return "::".join([path, *item.nodeid.split("::", 1)[1:]])
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "criterion(id): acceptance criterion this test verifies")
 
@@ -50,12 +59,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
     if rep.when == "call" or (rep.when == "setup" and rep.failed):
         RESULTS.append({
             "test": item.name,
+            "nodeid": repo_nodeid(item),
             "criteria": [m.args[0] for m in item.iter_markers("criterion")],
             "outcome": rep.outcome,
         })
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if os.environ.get("LG_UNRECORDED") == "1":
+        return
     out = ROOT / "build" / "test_results.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({"tree": TREE[0], "results": RESULTS}, indent=2))

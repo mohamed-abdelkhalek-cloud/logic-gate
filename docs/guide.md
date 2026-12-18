@@ -128,7 +128,9 @@ It must come from the harness, not from the model. Two writers append to `<git-d
 - **`core/trace_hook.py`** (Claude Code hook) appends one `edit` step per file whose content changed since the last record. It compares content snapshots of the work tree, so it catches edits made by any tool, including `sed -i` in a Bash call.
 - **`core/conftest.py`** appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green. Edits made before the run in the same shell command are appended first. The step records the actor: `$LG_ACTOR` if set (`lg` sets `user`), else `agent` when `$CLAUDECODE=1`, else `unknown`.
 
-The conftest also writes `build/test_results.json` as `{"tree": ..., "results": [...]}`. `tree` is the git tree id of the whole work tree when the session started, built in a copy of the index so the real index is not touched. The extractor compares it with the work tree at gate time.
+The conftest also writes `build/test_results.json` as `{"tree": ..., "results": [...]}`. Each result has the test's name, its node id relative to the repo, its criteria and its outcome. `tree` is the git tree id of the whole work tree when the session started, built in a copy of the index so the real index is not touched. The extractor compares it with the work tree at gate time.
+
+With `LG_UNRECORDED=1`, a session writes neither results nor a trace step. `lg criterion` sets it for `r`, because a partial run would replace the results of the other criteria. Such a run is never evidence for the gate.
 
 **Which tests to run.** The agent runs only the criterion tests: `pytest -m criterion <test dirs>`. A test without a marker is an `orphan_test`, and every pytest session overwrites `test_results.json` and adds a trace step. Run regression tests outside the gated work, or before the gate's final criterion run.
 
@@ -149,7 +151,7 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
 
 ### Local mode
 
-`scripts/install-local.sh <repo>` installs everything without committing it: `core/` goes to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. `freeze.py` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
+`scripts/install-local.sh <repo>` installs everything without committing it: `core/` goes to `verify/`, `conftest.py` to the root, and both go into `.git/info/exclude`. `freeze.py` keeps the approved spec as a blob in `refs/logic-gate/<slug>/spec`. It also keeps the whole work tree in `refs/logic-gate/<slug>/tree`, so `lg criterion` can show what changed in a test since then. The extractor reports `verify/spec.pl` as changed when the file on disk no longer matches that blob, so `protected_unchanged` still guards an ignored spec. Files that were dirty or untracked at freeze are recorded in `baseline.json` and only count if their content changes afterwards.
 
 ## Viewing the artifacts: `lg` and herdr
 
@@ -161,7 +163,7 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
 | `lg gate [--run-tests]` | Runs the extractor and `swipl verify/run.pl`, saves the verdict in `<git-dir>/logic-gate/<slug>/last_gate.{txt,json}`, exits 0 or 1. `--run-tests` first runs `task.json`'s `test_cmd` on the spec's test dirs, as the user |
 | `lg status` | One line, e.g. `retry: green +1 edits · PASS (stale) · TESTS STALE (1 changed)`. `(stale)` means the trace grew after the last gate. `TESTS STALE` means files changed after the last test run (checked live against `test_results.json`'s `tree`) |
 | `lg watch [--once]` | Live dashboard, used as the herdr pane. It redraws when the trace, the results, the spec or the work tree change, and shows test freshness, each criterion's state from the current results, the last violations and the trace tail. Keys: `r` run the tests and gate, `g` gate, `s` send violations to the agent, `q` quit |
-| `lg criterion <id>` | One criterion: its text, the tests tagged with it and their last outcomes, and where the marker is in the test dirs |
+| `lg criterion <id> [--once]` | Review one criterion: its text, then each test tagged with it in the last recorded run, with its outcome, place, change since freeze (new, changed, unchanged) and current code. `▸` marks the assertions. Keys: `1`-`9` open the test at its line in `$VISUAL` or `$EDITOR`, `d` diff the test files since the freeze, `r` rerun only these tests, arrows scroll, `q` close. With `--once` or in a pipe it prints and exits |
 | `lg release` | Stops tracing and clears the herdr badge |
 | `lg hook` | Claude Code hook: the trace hook, plus the herdr badge |
 | `lg herdr-event` | herdr plugin event: gate when the task's agent goes idle; toast on FAIL |
@@ -175,7 +177,7 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
    - **Event** `pane.agent_status_changed`: when the badge owner goes idle or done, and the trace has a test run that the last verdict has not seen, `lg` gates and toasts on FAIL. It does not run tests: event time limits are not documented, and a stale result fails the gate anyway.
    - **Actions** `logic-gate.dashboard`, `logic-gate.check`, `logic-gate.send-violations`, `logic-gate.open-criterion`. The dashboard opens as a split on the focused pane's work tree. `check` opens it and runs the tests there, so long test runs stay visible.
    - **send-violations** re-gates (without running tests) and sends the violations to the task's agent pane with `herdr agent prompt`, framed as "fix the code or the tests, never the spec". With a PASS it sends nothing.
-   - **Link handler**: in `lg show`, `lg watch` and `lg criterion` with colour on, criterion ids are OSC 8 links `logic-gate://criterion/<id>?root=…&slug=…`. Ctrl+click opens `lg criterion` in an overlay. herdr needs `ui.mouse_capture` for link clicks.
+   - **Link handler**: in `lg show`, `lg watch` and `lg criterion` with colour on, criterion ids are OSC 8 links `logic-gate://criterion/<id>?root=…&slug=…`. Ctrl+click opens `lg criterion` in an overlay, where the tests can be read, edited, diffed and rerun. herdr needs `ui.mouse_capture` for link clicks.
 3. Add keys and the sidebar token to `~/.config/herdr/config.toml`, then `herdr server reload-config`:
 
 ```toml
