@@ -144,6 +144,18 @@ Early prototype: Python-only extraction. The trace comes from a Claude Code hook
 - [ ] Proof-tree explanations via a meta-interpreter; MCP server for "why did it fail?"
 - [x] Fixture tests for the extractor (`tests/`)
 
+## Future work: cost as a third dimension
+
+Today's borders are flat: they say whether a change is correct and in scope, not what it costs to live with. A change can pass every test and still leave the code harder to maintain.
+
+<img src="docs/media/borders-3d.svg" width="760" alt="The borders with cost as height: one change stays under the budget, another passes every test but goes through the ceiling">
+
+The idea is to measure cost, such as complexity, as height above the flat borders. A **budget** in the spec is then the ceiling, for example "no more complex than at freeze". None of this is built yet. The planned steps:
+
+- **Standing constraints:** borders that apply to every task, not only to the one whose spec states them. A person approves and retires them.
+- **A first budget:** complexity compared with the freeze. It gives the same number every time, so it can fail the gate.
+- **Warnings:** measurements that vary between runs or models, such as run time or perplexity, are reported without failing the gate.
+
 ## Related work
 
 - [PrologMCP](https://arxiv.org/abs/2606.14935): Prolog as a stateful MCP tool for LLM agents.
