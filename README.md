@@ -49,11 +49,32 @@ CI runs this demo on every push (`.github/workflows/demo.yml`) and fails unless 
 
 ## How it works
 
+The spec draws the borders. The agent may move freely inside them, and the gate checks that the result is still inside.
+
+```mermaid
+flowchart LR
+    H([Human approves]) --> SPEC["<b>spec.pl</b><br/>the borders: criteria,<br/>scope, constants"]
+    A([Agent works]) --> REPO["git, pytest, AST,<br/>tool-call trace"]
+    REPO -->|extract_facts.py| FACTS["<b>facts.pl</b><br/>what really happened"]
+    SPEC --> RULES{"<b>rules.pl</b><br/>inside the<br/>borders?"}
+    FACTS --> RULES
+    RULES -->|yes| PASS["<b>PASS</b>, exit 0<br/>criterion → evidence"]
+    RULES -->|no| FAIL["<b>FAIL</b>, exit 1<br/>list of violations"]
+    FAIL -.->|fix the code, never the spec| A
+
+    classDef human fill:#fff3d6,stroke:#b57614,color:#3c2a00
+    classDef fact fill:#e3eefb,stroke:#2f6db5,color:#10253f
+    classDef ok fill:#e2f3e0,stroke:#3c8a3a,color:#12330f
+    classDef bad fill:#fbe3e0,stroke:#c0392b,color:#4a120c
+    class H,SPEC human
+    class A,REPO,FACTS,RULES fact
+    class PASS ok
+    class FAIL bad
 ```
-spec.pl   (human-approved facts)  ─┐
-facts.pl  (extracted: git, pytest, ├─► rules.pl (generic) ─► traceability table + violations, exit 0/1
-           AST, agent trace)       ─┘
-```
+
+<img src="docs/media/borders-2d.svg" width="760" alt="Constraints as borders around the allowed work: correctness, scope, architecture, constants, and performance as planned">
+
+A solid border is checked exactly, by a rule over facts. The correctness border is dashed because tests only pin points on it: code can still slip between two tests.
 
 - **`src/logic_gate/core/rules.pl`**: generic checks, reused unchanged for every task.
 - **`src/logic_gate/core/extract_facts.py`**: builds `facts.pl` from ground truth. The model never writes facts.

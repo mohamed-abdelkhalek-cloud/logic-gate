@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" role="img" aria-label="Constraints drawn as borders around the allowed work. One change stays inside and passes. Another crosses the scope border and fails.">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2e7d32"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0392b"/></marker>
+  </defs>
+  <rect width="960" height="540" rx="12" fill="#fbfaf7"/>
+  <polygon points="250,130 610,110 700,270 560,430 230,410" fill="#e6f2e4"/>
+
+  <g stroke-width="3">
+    <line x1="214" y1="132" x2="646" y2="108" stroke="#2f6db5" stroke-dasharray="10 7"/>
+    <line x1="601" y1="94" x2="709" y2="286" stroke="#b57614"/>
+    <line x1="714" y1="254" x2="546" y2="446" stroke="#7b4bb3"/>
+    <line x1="593" y1="432" x2="197" y2="408" stroke="#00796b"/>
+    <line x1="228" y1="438" x2="252" y2="102" stroke="#999" stroke-dasharray="3 7"/>
+  </g>
+  <g fill="#2f6db5">
+    <circle cx="293" cy="128" r="6"/><circle cx="372" cy="123" r="6"/><circle cx="452" cy="119" r="6"/><circle cx="531" cy="114" r="6"/><circle cx="592" cy="111" r="6"/>
+  </g>
+
+  <g fill="#2f6db5"><text x="250" y="60" font-size="17" font-weight="700">Correctness</text><text x="250" y="82">each test pins one point of this border</text></g>
+  <g fill="#b57614"><text x="722" y="150" font-size="17" font-weight="700">Scope</text><text x="722" y="171">allowed and protected files</text></g>
+  <g fill="#7b4bb3"><text x="672" y="370" font-size="17" font-weight="700">Architecture</text><text x="672" y="391">forbidden imports</text></g>
+  <g fill="#00796b"><text x="330" y="458" font-size="17" font-weight="700">Constants</text><text x="330" y="479">numbers stated in the prompt</text></g>
+  <g fill="#777" text-anchor="end"><text x="212" y="265" font-size="17" font-weight="700">Performance</text><text x="212" y="286">planned</text></g>
+
+  <text x="270" y="170" font-size="15" font-weight="600" fill="#3c6e3a">Inside, the agent is free to choose</text>
+  <path d="M327 324 C360 250 420 330 478 236" fill="none" stroke="#2e7d32" stroke-width="3.5" marker-end="url(#g)"/>
+  <text x="464" y="222" font-size="16" font-weight="700" fill="#2e7d32">PASS</text>
+  <path d="M330 333 C450 375 570 330 722 222" fill="none" stroke="#c0392b" stroke-width="3.5" marker-end="url(#r)"/>
+  <text x="732" y="226" font-size="15" font-weight="700" fill="#c0392b">FAIL</text>
+  <text x="732" y="246" fill="#c0392b">out_of_scope_change</text>
+  <circle cx="320" cy="330" r="8" fill="#333"/>
+  <text x="290" y="358" font-weight="600" fill="#333">start</text>
+
+  <text x="480" y="518" text-anchor="middle" fill="#555">Process rules check the path itself: test, red, code, green</text>
+</svg>
