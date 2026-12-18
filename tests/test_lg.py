@@ -59,7 +59,7 @@ def event(status: str) -> dict[str, str]:
 
 def test_status_before_anything(repo: pathlib.Path) -> None:
     freeze(repo)
-    assert lg(repo, "status").stdout.strip() == "t1: no steps yet · gate not run"
+    assert lg(repo, "status").stdout.strip() == "t1: no steps yet · gate not run · no test results"
 
 
 def test_gate_pass_then_stale(repo: pathlib.Path) -> None:
@@ -67,9 +67,10 @@ def test_gate_pass_then_stale(repo: pathlib.Path) -> None:
     res = lg(repo, "gate")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "RESULT: PASS" in res.stdout
-    assert lg(repo, "status").stdout.strip() == "t1: green · PASS"
+    assert lg(repo, "status").stdout.strip() == "t1: green · PASS · tests fresh"
     write(repo, "pkg/mod.py", CODE + "# more\n")
-    assert lg(repo, "status").stdout.strip() == "t1: green +1 edits · PASS (stale)"
+    assert lg(repo, "status").stdout.strip() == \
+        "t1: green +1 edits · PASS (stale) · TESTS STALE (1 changed)"
 
 
 def test_gate_fail_counts_violations(repo: pathlib.Path) -> None:
@@ -79,7 +80,8 @@ def test_gate_fail_counts_violations(repo: pathlib.Path) -> None:
     run_tests(repo)
     res = lg(repo, "gate", "--quiet")
     assert res.returncode == 1
-    assert res.stdout.strip() == "t1: green · FAIL 2"  # code_before_test, no_red_phase
+    # code_before_test, no_red_phase
+    assert res.stdout.strip() == "t1: green · FAIL 2 · tests fresh"
 
 
 def test_show_before_gate_lists_spec_and_trace(repo: pathlib.Path) -> None:
@@ -106,9 +108,18 @@ def test_spec_drift_is_flagged(repo: pathlib.Path) -> None:
     assert "SPEC CHANGED" in lg(repo, "status").stdout
 
 
-def test_no_active_task_lists_frozen_ones(repo: pathlib.Path) -> None:
+def test_released_task_is_used_with_a_notice(repo: pathlib.Path) -> None:
     freeze(repo)
     sh(repo, sys.executable, "verify/freeze.py", "--release", "t1")
+    res = lg(repo, "status")
+    assert res.returncode == 0 and res.stdout.startswith("t1 (released): ")
+    assert "released last" in res.stderr
+
+
+def test_no_task_at_all_lists_frozen_ones(repo: pathlib.Path) -> None:
+    freeze(repo)
+    sh(repo, sys.executable, "verify/freeze.py", "--release", "t1")
+    (repo / ".git" / "logic-gate" / "last").unlink()  # as released by an older freeze.py
     res = lg(repo, "status")
     assert res.returncode == 1 and "frozen before: t1" in res.stderr
 
@@ -137,7 +148,7 @@ def test_hook_records_and_sets_badge(repo: pathlib.Path, herdr_stub: Stub) -> No
     assert res.returncode == 0, res.stderr
     assert log.read_text().splitlines() == [
         "pane report-metadata w1:p1 --source logic-gate --token gate=gate: t1: no test runs, "
-        "1 edits · gate not run"]
+        "1 edits · gate not run · no test results"]
 
 
 def test_hook_outside_herdr_only_records(repo: pathlib.Path) -> None:
@@ -259,3 +270,97 @@ def test_task_without_test_cmd_names_the_fix(repo: pathlib.Path) -> None:
     config.write_text(json.dumps({"src": ["pkg"], "spec": "verify/spec.pl"}))
     res = lg(repo, "gate", "--run-tests")
     assert res.returncode == 1 and '"test_cmd"' in res.stderr
+
+
+# ---------- Tier 3: dashboard, criterion links, plugin actions ----------
+
+def context(repo: pathlib.Path, **extra: str) -> dict[str, str]:
+    ctx = {"focused_pane_id": "w1:p2", "focused_pane_cwd": str(repo), **extra}
+    return {"HERDR_PLUGIN_CONTEXT_JSON": json.dumps(ctx)}
+
+
+def test_dashboard_shows_live_freshness_and_criteria(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    out = lg(repo, "watch", "--once", "--color", "never").stdout
+    assert "tests fresh" in out and "ac1   ✓ 1 passed" in out
+    (repo / "pkg" / "mod.py").write_text(CODE + "# edited\n")
+    out = lg(repo, "watch", "--once", "--color", "never").stdout
+    assert "Tests are stale: changed since the last run: pkg/mod.py" in out
+
+
+def test_dashboard_without_a_task_says_how_to_start(repo: pathlib.Path) -> None:
+    out = lg(repo, "watch", "--once", "--color", "never").stdout
+    assert "No frozen or released task here" in out
+
+
+def test_criterion_ids_are_links_when_coloured(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    out = lg(repo, "show", "--color", "always").stdout
+    assert "\033]8;;logic-gate://criterion/ac1?root=" in out
+    assert "logic-gate://" not in lg(repo, "show", "--color", "never").stdout
+
+
+def test_criterion_lists_tests_and_marker_places(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    out = lg(repo, "criterion", "ac1", "--color", "never").stdout
+    assert "passed  test_double" in out
+    assert "pkg/tests/test_mod.py:4:" in out
+    res = lg(repo, "criterion", "ac9")
+    assert res.returncode == 1 and "criteria: ac1, ac2" in res.stderr
+
+
+def test_dashboard_action_opens_a_split_on_the_work_tree(repo: pathlib.Path,
+                                                         herdr_stub: Stub) -> None:
+    env, log = herdr_stub
+    freeze(repo)
+    res = lg(repo, "herdr-action", "check", env={**env, **context(repo)})
+    assert res.returncode == 0, res.stderr
+    call = log.read_text().strip()
+    assert call.startswith("plugin pane open --plugin logic-gate --entrypoint dashboard "
+                           "--placement split --direction right --target-pane w1:p2")
+    assert f"--env LG_CWD={repo}" in call and "--env LG_WATCH_RUN=1" in call
+
+
+def test_clicked_criterion_link_opens_an_overlay(repo: pathlib.Path, herdr_stub: Stub) -> None:
+    env, log = herdr_stub
+    url = f"logic-gate://criterion/ac1?root={repo}&slug=t1"
+    res = lg(repo, "herdr-action", "open-criterion",
+             env={**env, **context(repo, clicked_url=url)})
+    assert res.returncode == 0, res.stderr
+    call = log.read_text()
+    assert "--entrypoint criterion --placement overlay" in call
+    assert "--target-pane" not in call  # herdr refuses it for overlays
+    assert "--env LG_CRITERION=ac1" in call and "--env LG_SLUG=t1" in call
+
+
+def test_send_violations_prompts_the_task_agent(repo: pathlib.Path, herdr_stub: Stub) -> None:
+    env, log = herdr_stub
+    freeze(repo)
+    write(repo, "pkg/mod.py", CODE)  # code first: the gate fails
+    write(repo, "pkg/tests/test_mod.py", TEST)
+    run_tests(repo)
+    (repo / ".git" / "logic-gate" / "t1" / "herdr_pane").write_text("w1:p1\n")
+    res = lg(repo, "herdr-action", "send-violations", env={**env, **context(repo)})
+    assert res.returncode == 0, res.stderr
+    calls = log.read_text()
+    assert "agent prompt w1:p1 logic-gate FAIL for task 't1'" in calls
+    assert "code_before_test" in calls and "Never edit verify/spec.pl" in calls
+    assert "notification show logic-gate: t1 --body sent 2 violations to w1:p1" in calls
+
+
+def test_send_violations_on_pass_sends_nothing(repo: pathlib.Path, herdr_stub: Stub) -> None:
+    env, log = herdr_stub
+    tdd_flow(repo)
+    (repo / ".git" / "logic-gate" / "t1" / "herdr_pane").write_text("w1:p1\n")
+    assert lg(repo, "herdr-action", "send-violations",
+              env={**env, **context(repo)}).returncode == 0
+    assert "agent prompt" not in log.read_text()
+    assert "nothing to send" in log.read_text()
+
+
+def test_send_violations_without_an_agent_pane_fails_loudly(repo: pathlib.Path,
+                                                           herdr_stub: Stub) -> None:
+    env, log = herdr_stub
+    tdd_flow(repo)
+    res = lg(repo, "herdr-action", "send-violations", env={**env, **context(repo)})
+    assert res.returncode == 1 and "no agent pane is linked" in log.read_text()

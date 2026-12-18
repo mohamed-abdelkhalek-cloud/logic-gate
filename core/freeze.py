@@ -66,6 +66,7 @@ def release(root: pathlib.Path, slug: str) -> None:
     if active != slug:
         sys.exit(f"active task is {active!r}, not '{slug}'")
     (gitstate.state_dir(root) / "active").unlink()
+    (gitstate.state_dir(root) / "last").write_text(slug + "\n")
     print(f"released '{slug}': tracing stopped, refs and trace kept")
 
 

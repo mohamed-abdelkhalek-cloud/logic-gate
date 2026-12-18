@@ -75,7 +75,7 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 
 To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
 
-To read the artifacts, `scripts/lg show | status | gate`. Under [herdr](https://herdr.dev), `herdr/` is a plugin that gates when the agent goes idle, and the guide lists popup keys and a sidebar badge.
+To read the artifacts, `scripts/lg show | status | gate | watch`. Under [herdr](https://herdr.dev), `herdr/` is a plugin with a live dashboard pane, a gate when the agent goes idle, an action that sends violations back to the agent, and clickable criterion links. The guide lists its keys and the sidebar badge.
 
 Full walkthrough and predicate reference: **[docs/guide.md](docs/guide.md)**.
 
