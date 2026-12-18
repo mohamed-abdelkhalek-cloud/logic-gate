@@ -9,7 +9,9 @@ Per-task state lives under the git dir, outside the work tree:
     <git-dir>/logic-gate/active                slug of the frozen task
     <git-dir>/logic-gate/<slug>/baseline.json  snapshot taken at freeze
     <git-dir>/logic-gate/<slug>/snapshot.json  rolling snapshot, advanced by record()
-    <git-dir>/logic-gate/<slug>/trace.jsonl    {"tool": "edit"|"run_tests", "arg": ...}
+    <git-dir>/logic-gate/<slug>/trace.jsonl    {"tool": "edit", "arg": path} or
+                                               {"tool": "run_tests", "arg": "pass"|"fail",
+                                                "actor": "agent"|"user"|"unknown"}
 and in refs (never pushed by a plain `git push`):
     refs/logic-gate/<slug>/base                commit the task started from
     refs/logic-gate/<slug>/spec                blob of the approved spec.pl
@@ -17,18 +19,23 @@ and in refs (never pushed by a plain `git push`):
 import contextlib
 import fcntl
 import json
+import os
 import pathlib
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterable, Iterator
 
 DELETED = "deleted"
+ACTORS = ("agent", "user", "unknown")
 
 Snapshot = dict[str, str]
 
 
-def git(root: pathlib.Path, *args: str, stdin: str | None = None) -> str:
+def git(root: pathlib.Path, *args: str, stdin: str | None = None,
+        env: dict[str, str] | None = None) -> str:
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
-                          text=True, input=stdin).stdout
+                          text=True, input=stdin, env=env).stdout
 
 
 def repo_root(path: pathlib.Path) -> pathlib.Path:
@@ -84,6 +91,30 @@ def changed_between(old: Snapshot, new: Snapshot) -> list[str]:
     return sorted(p for p, h in new.items() if old.get(p) != h)
 
 
+def worktree_tree(root: pathlib.Path) -> str:
+    """Tree id of the whole work tree as it is now: tracked and untracked, ignored excluded.
+
+    Built in a throwaway copy of the index (the copy keeps git's stat cache, so only
+    changed files are hashed); the real index is never touched. Writes blob and tree
+    objects to the object store, which git gc prunes once unreferenced.
+    """
+    index = pathlib.Path(git(root, "rev-parse", "--path-format=absolute", "--git-path",
+                             "index").strip())
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = pathlib.Path(tmp) / "index"
+        if index.exists():
+            shutil.copyfile(index, scratch)
+        env = {**os.environ, "GIT_INDEX_FILE": str(scratch)}
+        git(root, "add", "-A", "--", ":/", env=env)
+        return git(root, "write-tree", env=env).strip()
+
+
+def changed_since(root: pathlib.Path, old_tree: str, new_tree: str) -> list[str]:
+    """Paths that differ between two work-tree trees (renames as delete + add)."""
+    out = git(root, "diff", "--name-only", "--no-renames", "-z", old_tree, new_tree, "--")
+    return sorted(p for p in out.split("\0") if p)
+
+
 def read_snapshot(path: pathlib.Path) -> Snapshot:
     return json.loads(path.read_text())
 
@@ -100,17 +131,23 @@ def locked(task: pathlib.Path) -> Iterator[None]:
         yield
 
 
-def record(root: pathlib.Path, slug: str, test_runs: Iterable[str] = ()) -> list[dict[str, str]]:
-    """Append an edit step per file changed since the last record, then the test runs.
+def record(root: pathlib.Path, slug: str,
+           test_run: tuple[str, str] | None = None) -> list[dict[str, str]]:
+    """Append an edit step per file changed since the last record, then the test run.
 
+    `test_run` is (result, actor): result "pass" or "fail", actor one of ACTORS.
     Returns the steps appended. Raises if the task was never frozen.
     """
+    if test_run is not None and (test_run[0] not in ("pass", "fail")
+                                 or test_run[1] not in ACTORS):
+        raise ValueError(f"bad test run {test_run!r}: want (pass|fail, {'|'.join(ACTORS)})")
     task = task_dir(root, slug)
     with locked(task):
         old = read_snapshot(task / "snapshot.json")
         new = snapshot(root, also=old)
         steps = [{"tool": "edit", "arg": p} for p in changed_between(old, new)]
-        steps += [{"tool": "run_tests", "arg": r} for r in test_runs]
+        if test_run is not None:
+            steps.append({"tool": "run_tests", "arg": test_run[0], "actor": test_run[1]})
         with open(task / "trace.jsonl", "a") as fh:
             fh.writelines(json.dumps(s) + "\n" for s in steps)
         write_snapshot(task / "snapshot.json", new)

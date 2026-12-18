@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import pytest
-from helpers import CODE, LG, TEST, freeze, run_tests, sh, write
+from helpers import CODE, LG, TEST, freeze, run_tests, sh, steps, write
 
 LG_BIN = LG / "scripts" / "lg"
 Stub = tuple[dict[str, str], pathlib.Path]
@@ -177,7 +177,7 @@ def test_approve_invokes_hunk_only_on_pass(repo: pathlib.Path, herdr_stub: Stub)
     assert "plugin action invoke jhochenbaum.hunkdiff.approve-commit" in log.read_text()
 
     log.write_text("")
-    write(repo, "pkg/mod.py", CODE + "# untested edit\n")  # edit after last green
+    write(repo, "pkg/mod.py", "def double(x):\n    return x\n")  # approve re-runs: red
     res = lg(repo, "approve", env=env)
     assert res.returncode == 1
     assert "approve-commit" not in log.read_text()
@@ -233,3 +233,29 @@ def test_hook_does_not_steal_the_badge(repo: pathlib.Path, herdr_stub: Stub) -> 
     lg(repo, "hook", env=env, stdin=json.dumps({"cwd": str(repo), "tool_name": "Edit"}))
     assert log.read_text() == ""
     assert (repo / ".git" / "logic-gate" / "t1" / "herdr_pane").read_text() == "w1:p9\n"
+
+
+# ---------- running the tests from lg ----------
+
+def test_gate_refuses_results_older_than_the_code(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    (repo / "pkg" / "mod.py").write_text(CODE + "# edited after the tests\n")
+    res = lg(repo, "gate")
+    assert res.returncode == 1 and "tests_not_rerun('pkg/mod.py')" in res.stdout
+
+
+def test_gate_run_tests_refreshes_results_as_the_user(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    write(repo, "pkg/mod.py", CODE + "# edited after the tests\n")
+    res = lg(repo, "gate", "--run-tests")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert steps(repo)[-1] == {"tool": "run_tests", "arg": "pass", "actor": "user"}
+    assert "tests PASS  (user)" in lg(repo, "show", "--color", "never").stdout
+
+
+def test_task_without_test_cmd_names_the_fix(repo: pathlib.Path) -> None:
+    tdd_flow(repo)
+    config = repo / ".git" / "logic-gate" / "t1" / "task.json"
+    config.write_text(json.dumps({"src": ["pkg"], "spec": "verify/spec.pl"}))
+    res = lg(repo, "gate", "--run-tests")
+    assert res.returncode == 1 and '"test_cmd"' in res.stderr

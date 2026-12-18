@@ -22,6 +22,7 @@ from helpers import (
     no_results,
     run_tests,
     sh,
+    steps,
     trace,
     write,
 )
@@ -150,3 +151,41 @@ def test_code_first_flow_fails_the_gate(repo: pathlib.Path) -> None:
     res = gate(repo)
     assert res.returncode == 1
     assert "code_before_test" in res.stdout and "no_red_phase" in res.stdout
+
+
+# ---------- stale results and who ran the tests ----------
+
+def test_edit_after_the_tests_fails_even_without_a_trace(repo: pathlib.Path) -> None:
+    empty = no_results(repo)  # results for the tree as it is now
+    (repo / "pkg" / "mod.py").write_text(CODE)
+    extract(repo, "--base", "HEAD", "--trace", str(empty))
+    res = gate(repo)
+    assert res.returncode == 1 and "tests_not_rerun('pkg/mod.py')" in res.stdout
+
+
+def test_old_results_format_is_refused(repo: pathlib.Path) -> None:
+    empty = no_results(repo)
+    (repo / "build" / "test_results.json").write_text("[]")
+    res = sh(repo, sys.executable, "verify/extract_facts.py", "--src", "pkg", "--base", "HEAD",
+             "--trace", str(empty), check=False)
+    assert res.returncode != 0 and "older" in res.stderr
+
+
+def test_runs_record_who_ran_them(repo: pathlib.Path) -> None:
+    freeze(repo)
+    for actor in ("agent", "user", "unknown"):
+        run_tests(repo, actor)
+    assert [s["actor"] for s in steps(repo)] == ["agent", "user", "unknown"]
+
+
+def test_user_runs_do_not_stand_in_for_the_agent(repo: pathlib.Path) -> None:
+    freeze(repo)
+    write(repo, "pkg/tests/test_mod.py", TEST)
+    assert run_tests(repo, "user") != 0
+    write(repo, "pkg/mod.py", CODE)
+    assert run_tests(repo, "user") == 0
+    extract(repo, "--slug", "t1")
+    res = gate(repo)
+    assert res.returncode == 1
+    assert "no_red_phase" in res.stdout and "no_agent_green" in res.stdout
+    assert "edit_after_last_green" not in res.stdout  # the user's green verifies the code

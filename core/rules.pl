@@ -12,6 +12,9 @@ violation(criterion_untested(C)) :-
 violation(test_failed(T)) :-
     test_result(T, failed).
 
+violation(tests_not_rerun(F)) :-             % results predate this file's content
+    changed_since_tests(F).
+
 violation(orphan_test(T)) :-                 % test not linked to any criterion
     test_result(T, _),
     \+ test(T, _).
@@ -52,11 +55,19 @@ violation(code_before_test) :-               % tests must be written first
     first_code_edit(Nc),
     \+ ( step(Nt, edit, T), test_file(T), Nt < Nc ).
 
-violation(no_red_phase) :-                   % tests must fail before code exists
-    first_code_edit(Nc),
-    \+ ( step(Nr, run_tests, fail), Nr < Nc ).
+%% A test run counts as the agent's own evidence only when run_by(N, agent).
+%% Runs by the user (lg) or an unknown actor can verify the code, not the process.
+agent_run(N, R) :- step(N, run_tests, R), run_by(N, agent).
 
-violation(edit_after_last_green(N, F)) :-    % every edit must be followed by green
+violation(no_red_phase) :-                   % the agent saw the tests fail before code
+    first_code_edit(Nc),
+    \+ ( agent_run(Nr, fail), Nr < Nc ).
+
+violation(no_agent_green) :-                 % the agent saw the tests pass after code
+    first_code_edit(Nc),
+    \+ ( agent_run(Ng, pass), Ng > Nc ).
+
+violation(edit_after_last_green(N, F)) :-    % every edit is followed by green (any actor)
     step(N, edit, F),
     \+ ( step(M, run_tests, pass), M > N ).
 

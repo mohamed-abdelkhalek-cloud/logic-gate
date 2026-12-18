@@ -68,8 +68,9 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 4. Tag tests: `@pytest.mark.criterion("ac1")`.
 5. After the agent finishes:
    ```bash
-   pytest
+   pytest -m criterion <test dirs>
    scripts/lg gate          # = verify/extract_facts.py --slug <slug> + swipl verify/run.pl
+   scripts/lg gate --run-tests   # runs the task's test command first, as the user
    ```
 
 To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.

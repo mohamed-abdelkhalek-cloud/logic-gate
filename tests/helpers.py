@@ -1,5 +1,6 @@
 """Shared constants and subprocess helpers for the fixture tests."""
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -29,16 +30,20 @@ CODE = "def double(x):\n    return 2 * x\n"
 
 
 def sh(cwd: pathlib.Path, *cmd: str, check: bool = True, stdin: str | None = None,
-       ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True, input=stdin)
+       env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True, input=stdin,
+                          env=None if env is None else {**os.environ, **env})
 
 
 def git(repo: pathlib.Path, *args: str) -> str:
     return sh(repo, "git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args).stdout
 
 
+TEST_CMD = f"{sys.executable} -m pytest -q -m criterion"
+
+
 def freeze(repo: pathlib.Path, slug: str = "t1") -> None:
-    sh(repo, sys.executable, "verify/freeze.py", slug, "--src", "pkg")
+    sh(repo, sys.executable, "verify/freeze.py", slug, "--src", "pkg", "--test-cmd", TEST_CMD)
 
 
 def hook(repo: pathlib.Path, tool: str = "Edit", event: str = "PostToolUse") -> None:
@@ -51,13 +56,24 @@ def write(repo: pathlib.Path, name: str, text: str, tool: str = "Write") -> None
     hook(repo, tool)
 
 
-def run_tests(repo: pathlib.Path) -> int:
-    return sh(repo, sys.executable, "-m", "pytest", "-q", check=False).returncode
+ACTOR_ENV = {"agent": {"CLAUDECODE": "1"}, "user": {"LG_ACTOR": "user"}, "unknown": {}}
+
+
+def run_tests(repo: pathlib.Path, actor: str = "agent") -> int:
+    """pytest as `actor` would run it: Claude Code sets CLAUDECODE=1, lg sets LG_ACTOR."""
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "LG_ACTOR")}
+    return subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo,
+                          env={**env, **ACTOR_ENV[actor]}, capture_output=True,
+                          text=True).returncode
+
+
+def steps(repo: pathlib.Path, slug: str = "t1") -> list[dict[str, str]]:
+    path = repo / ".git" / "logic-gate" / slug / "trace.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 def trace(repo: pathlib.Path, slug: str = "t1") -> list[tuple[str, str]]:
-    path = repo / ".git" / "logic-gate" / slug / "trace.jsonl"
-    return [(s["tool"], s["arg"]) for s in map(json.loads, path.read_text().splitlines())]
+    return [(s["tool"], s["arg"]) for s in steps(repo, slug)]
 
 
 def extract(repo: pathlib.Path, *args: str) -> list[str]:
@@ -70,10 +86,14 @@ def changed(facts: list[str]) -> set[str]:
 
 
 def no_results(repo: pathlib.Path) -> pathlib.Path:
-    """Empty pytest results and an empty trace under the ignored build/ dir."""
+    """Empty pytest results for the current work tree, and an empty trace, in ignored build/."""
+    sys.path.insert(0, str(CORE))
+    import gitstate
+
     build = repo / "build"
     build.mkdir(exist_ok=True)
-    (build / "test_results.json").write_text("[]")
+    doc = {"tree": gitstate.worktree_tree(repo), "results": []}
+    (build / "test_results.json").write_text(json.dumps(doc))
     (build / "empty.jsonl").write_text("")
     return build / "empty.jsonl"
 

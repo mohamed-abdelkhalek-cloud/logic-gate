@@ -2,16 +2,21 @@
 """lg: read and run the logic-gate artifacts of the frozen task in a work tree.
 
     lg show    [--color auto|always|never]  last verdict (or the spec), then the trace timeline
-    lg gate    [--quiet]                    extract facts, run swipl, save the verdict
+    lg gate    [--run-tests] [--quiet]      (run the criterion tests,) extract facts, run swipl,
+                                            save the verdict
     lg status                               one line: TDD state and verdict
     lg release                              stop tracing and clear the herdr badge
     lg hook                                 Claude Code hook: record the trace, update the badge
     lg herdr-event                          herdr plugin event: gate when the task's agent idles
-    lg approve                              gate, then hunk's approve-commit only on PASS
+    lg approve                              run the tests and gate, then hunk's approve-commit
+                                            only on PASS
 
 Every command takes --cwd (default: the current directory) and --slug (default: the
 active task). herdr is reached through $HERDR_BIN_PATH, which herdr sets in its panes,
 popups and plugin commands; without it the herdr steps are skipped.
+
+Test runs started by lg are recorded in the trace as the user's (LG_ACTOR=user): they
+verify the code, but never stand in for the agent's own red and green runs.
 """
 import argparse
 import contextlib
@@ -34,6 +39,7 @@ import trace_hook  # noqa: E402
 BADGE_SOURCE = "logic-gate"
 APPROVE_ACTION = "jhochenbaum.hunkdiff.approve-commit"
 IDLE_STATES = ("idle", "done")
+PYTEST_OK = (0, 1)  # all passed, some failed: both leave results for the gate to judge
 COLORS = {"red": "31", "green": "32", "yellow": "33", "cyan": "36", "dim": "2", "bold": "1"}
 
 
@@ -163,6 +169,37 @@ def status_line(task: Task) -> str:
     return f"{task.slug}: {tdd_state(trace)} · {verdict(task, len(trace))}{drift}"
 
 
+# ---------- tests ----------
+
+def test_command(task: Task) -> list[str]:
+    """task.json's test_cmd plus the approved spec's test dirs."""
+    config = task.config()
+    if "test_cmd" not in config:
+        raise SystemExit(f"task '{task.slug}' has no test_cmd in {task.dir / 'task.json'} "
+                         '(frozen by an older freeze.py): add e.g. "test_cmd": '
+                         '["uv", "run", "pytest", "-m", "criterion"]')
+    test_dirs = spec_layout(task).test_dirs
+    if not test_dirs:
+        raise SystemExit(f"the spec of '{task.slug}' names no test_dir/1: nothing to run")
+    return [*config["test_cmd"], *test_dirs]  # type: ignore[misc]
+
+
+def run_tests(task: Task, log: pathlib.Path | None) -> None:
+    """Run the criterion tests as the user; output to `log`, or to the terminal when None."""
+    cmd = test_command(task)
+    env = {**os.environ, "LG_ACTOR": "user"}
+    if log is None:
+        print(f"$ {' '.join(cmd)}", flush=True)
+        code = subprocess.run(cmd, cwd=task.root, env=env).returncode
+    else:
+        with open(log, "w") as fh:
+            code = subprocess.run(cmd, cwd=task.root, env=env, stdout=fh,
+                                  stderr=subprocess.STDOUT).returncode
+    if code not in PYTEST_OK:
+        where = f"; output in {log}" if log else ""
+        raise SystemExit(f"tests could not run: {' '.join(cmd)} exited {code}{where}")
+
+
 # ---------- gate ----------
 
 def run_gate(task: Task) -> tuple[dict[str, object], str]:
@@ -278,8 +315,9 @@ def render_show(task: Task, paint: Paint) -> str:
     for n, step in enumerate(trace, 1):
         if step["tool"] == "run_tests":
             passed = step["arg"] == "pass"
-            out.append(paint(f"{n:>4}  tests {'PASS' if passed else 'FAIL'}",
-                             "green" if passed else "red"))
+            by = step.get("actor", "unknown")
+            out.append(paint(f"{n:>4}  tests {'PASS' if passed else 'FAIL'}", "green" if passed
+                             else "red") + (paint(f"  ({by})", "dim") if by != "agent" else ""))
         else:
             kind = layout.kind(step["arg"])
             color = {"test": "cyan", "code": "yellow", "other": "dim"}[kind]
@@ -296,6 +334,8 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 def cmd_gate(args: argparse.Namespace) -> int:
     task = find_task(args.cwd, args.slug)
+    if args.run_tests:
+        run_tests(task, log=None)
     summary, report = run_gate(task)
     report_badge(task, status_line(task))
     print(status_line(task) if args.quiet else report.rstrip("\n"))
@@ -369,6 +409,8 @@ def approve(cwd: pathlib.Path) -> int:
         notify("logic-gate: no frozen task", f"approving {cwd} without a gate", "none")
         herdr("plugin", "action", "invoke", APPROVE_ACTION)
         return 0
+    notify(f"logic-gate: {task.slug}", "running the criterion tests, then the gate", "none")
+    run_tests(task, log=task.dir / "last_tests.txt")
     summary, report = run_gate(task)
     report_badge(task, status_line(task))
     if summary["exit"] != 0:
@@ -398,6 +440,8 @@ def main() -> int:
     ap.add_argument("--slug")
     ap.add_argument("--color", choices=["auto", "always", "never"], default="auto")
     ap.add_argument("--quiet", action="store_true", help="gate: print only the status line")
+    ap.add_argument("--run-tests", action="store_true",
+                    help="gate: run task.json's test_cmd on the spec's test dirs first")
     args = ap.parse_args()
     return COMMANDS[args.command](args)
 
