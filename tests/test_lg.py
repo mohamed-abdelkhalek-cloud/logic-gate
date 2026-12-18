@@ -14,9 +14,9 @@ import sys
 import time
 
 import pytest
-from helpers import CODE, LG, TEST, freeze, run_tests, sh, steps, write
 
-LG_BIN = LG / "scripts" / "lg"
+from helpers import CODE, LG_BIN, TEST, freeze, release, run_tests, steps, write
+
 Stub = tuple[dict[str, str], pathlib.Path]
 
 
@@ -25,7 +25,8 @@ def lg(repo: pathlib.Path, *args: str, env: dict[str, str] | None = None, stdin:
     full_env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
     full_env.update(env or {})
     return subprocess.run([sys.executable, str(LG_BIN), *args, "--cwd", str(repo)],
-                          capture_output=True, text=True, env=full_env, input=stdin)
+                          capture_output=True, text=True, env=full_env, input=stdin,
+                          check=False)
 
 
 @pytest.fixture
@@ -115,7 +116,7 @@ def test_spec_drift_is_flagged(repo: pathlib.Path) -> None:
 
 def test_released_task_is_used_with_a_notice(repo: pathlib.Path) -> None:
     freeze(repo)
-    sh(repo, sys.executable, "verify/freeze.py", "--release", "t1")
+    release(repo)
     res = lg(repo, "status")
     assert res.returncode == 0 and res.stdout.startswith("t1 (released): ")
     assert "released last" in res.stderr
@@ -123,7 +124,7 @@ def test_released_task_is_used_with_a_notice(repo: pathlib.Path) -> None:
 
 def test_no_task_at_all_lists_frozen_ones(repo: pathlib.Path) -> None:
     freeze(repo)
-    sh(repo, sys.executable, "verify/freeze.py", "--release", "t1")
+    release(repo)
     (repo / ".git" / "logic-gate" / "last").unlink()  # as released by an older freeze.py
     res = lg(repo, "status")
     assert res.returncode == 1 and "frozen before: t1" in res.stderr
@@ -139,7 +140,7 @@ def test_task_without_task_json_explains_the_fix(repo: pathlib.Path) -> None:
 
 def test_empty_cwd_is_an_error(repo: pathlib.Path) -> None:
     res = subprocess.run([sys.executable, str(LG_BIN), "show", "--cwd", ""],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, check=False)
     assert res.returncode == 2 and "not a directory" in res.stderr
 
 
@@ -375,7 +376,10 @@ def review(repo: pathlib.Path, keys: list[tuple[str, str]], env: dict[str, str])
             while expected not in out[seen:]:
                 ready, _, _ = select.select([fd], [], [], max(0, deadline - time.monotonic()))
                 assert ready, f"timed out waiting for {expected!r} in {out[seen:]!r}"
-                out += os.read(fd, 65536).decode(errors="replace")
+                try:
+                    out += os.read(fd, 65536).decode(errors="replace")
+                except OSError as err:  # Linux: EIO once the child is gone
+                    raise AssertionError(f"lg exited before {expected!r}: {out[seen:]}") from err
             seen = len(out)
             os.write(fd, typed.encode())
         with contextlib.suppress(OSError):  # Linux: EIO once the child closes the pty

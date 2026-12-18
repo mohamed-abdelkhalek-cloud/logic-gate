@@ -61,7 +61,7 @@ def read_results(path: pathlib.Path) -> tuple[str, list[dict[str, Any]]]:
     doc = json.loads(path.read_text())
     if not isinstance(doc, dict) or {"tree", "results"} - doc.keys():
         raise SystemExit(f"{path} has no work-tree id: it was written by an older "
-                         "conftest.py; re-run install-local.sh, then the tests")
+                         "conftest.py; run lg install, then the tests")
     return doc["tree"], doc["results"]
 
 
@@ -114,7 +114,7 @@ def code_facts(src_dirs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--slug", help="task frozen by freeze.py: sets base, trace and spec check")
+    ap.add_argument("--slug", help="task frozen by lg freeze: sets base, trace and spec check")
     ap.add_argument("--trace", type=pathlib.Path, help="trace JSONL (spec-committed mode)")
     ap.add_argument("--base", help="git rev of the approved spec (spec-committed mode)")
     ap.add_argument("--src", action="append",

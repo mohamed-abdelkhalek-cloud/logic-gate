@@ -4,7 +4,7 @@ build/test_results.json holds {"tree": <work-tree id at session start>, "results
 The tree id (gitstate.worktree_tree) lets the gate tell whether files changed after
 the tests ran, so stale results cannot pass.
 
-When a logic-gate task is frozen in this work tree (verify/freeze.py), each pytest
+When a logic-gate task is frozen in this work tree (lg freeze), each pytest
 session is also appended to the task trace as `run_tests pass|fail`, from pytest's
 own exit status (0 is pass; failures, errors, interrupts and "no tests" are fail),
 with the actor who ran it: $LG_ACTOR when set (lg sets "user"), else "agent" inside

@@ -65,7 +65,7 @@ def tree_ref(slug: str) -> str:
 
 
 def frozen_tree(root: pathlib.Path, slug: str) -> str | None:
-    """Tree id of the work tree at freeze; None for a task frozen by an older freeze.py."""
+    """Tree id of the work tree at freeze; None for a task frozen by an older logic-gate."""
     return git(root, "for-each-ref", "--format=%(objectname)", tree_ref(slug)).strip() or None
 
 
@@ -83,7 +83,7 @@ def active_slug(root: pathlib.Path) -> str | None:
 
 
 def last_slug(root: pathlib.Path) -> str | None:
-    """Slug of the task released last, or None when none was released (by this freeze.py)."""
+    """Slug of the task released last, or None when none was released (by this version)."""
     marker = state_dir(root) / "last"
     return marker.read_text().strip() if marker.exists() else None
 

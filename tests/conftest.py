@@ -1,9 +1,11 @@
 """Fixtures: a throwaway git repo with logic-gate installed locally."""
 import pathlib
 import shutil
+import sys
 
 import pytest
-from helpers import LG, SPEC, git, sh
+
+from helpers import LG_BIN, SPEC, git, sh
 
 
 @pytest.fixture
@@ -22,7 +24,7 @@ def repo(tmp_path: pathlib.Path) -> pathlib.Path:
     git(tmp_path, "init", "-q")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "base")
-    sh(tmp_path, str(LG / "scripts" / "install-local.sh"), str(tmp_path))
+    sh(tmp_path, sys.executable, str(LG_BIN), "install")
     (tmp_path / "verify" / "spec.pl").write_text(SPEC)
     return tmp_path
 

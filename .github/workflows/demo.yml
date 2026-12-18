@@ -12,12 +12,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install SWI-Prolog and pytest
+      - name: Install SWI-Prolog and the locked dev environment
         run: |
           sudo apt-get update
           sudo apt-get install -y swi-prolog-nox
-          pip install pytest
+          pip install uv
+          uv sync --locked
+      - name: Lint and types
+        run: |
+          uv run ruff check
+          uv run mypy
       - name: Good agent passes, test-gaming agent is caught
-        run: ./examples/retry-demo/run_demo.sh
+        run: uv run ./examples/retry-demo/run_demo.sh
       - name: Local mode, trace hook and extractor fixtures
-        run: python -m pytest tests -q
+        run: uv run pytest -q
+      - name: The built wheel can install the gate into a repo
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          git init -q "$RUNNER_TEMP/repo"
+          uv tool run --from "$RUNNER_TEMP"/dist/*.whl lg install --cwd "$RUNNER_TEMP/repo"
+          test -f "$RUNNER_TEMP/repo/verify/rules.pl"

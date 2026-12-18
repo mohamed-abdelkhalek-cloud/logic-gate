@@ -1,0 +1,46 @@
+[project]
+name = "logic-gate"
+version = "0.2.0"
+description = "A deterministic acceptance gate for AI-written code"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []  # scripts/lg runs under a bare python3: standard library only
+
+[project.scripts]
+lg = "logic_gate.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/logic_gate"]
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "src/logic_gate/core"]
+
+[tool.ruff]
+line-length = 100
+extend-include = ["scripts/lg"]
+extend-exclude = ["examples"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "PLW1510"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["logic_gate", "gitstate", "trace_hook", "helpers"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/lg" = ["E402"]  # imports follow the sys.path setup
+
+[tool.mypy]
+files = ["src/logic_gate"]
+mypy_path = ["src", "src/logic_gate/core"]
+explicit_package_bases = true
+check_untyped_defs = true

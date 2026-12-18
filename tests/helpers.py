@@ -5,8 +5,11 @@ import pathlib
 import subprocess
 import sys
 
+import gitstate
+
 LG = pathlib.Path(__file__).resolve().parents[1]
-CORE = LG / "core"
+CORE = LG / "src" / "logic_gate" / "core"
+LG_BIN = LG / "scripts" / "lg"
 
 SPEC = """\
 :- dynamic criterion/3, expected_const/3, protected_path/1, allowed_change/1,
@@ -43,7 +46,11 @@ TEST_CMD = f"{sys.executable} -m pytest -q -m criterion"
 
 
 def freeze(repo: pathlib.Path, slug: str = "t1") -> None:
-    sh(repo, sys.executable, "verify/freeze.py", slug, "--src", "pkg", "--test-cmd", TEST_CMD)
+    sh(repo, sys.executable, str(LG_BIN), "freeze", slug, "--src", "pkg", "--test-cmd", TEST_CMD)
+
+
+def release(repo: pathlib.Path) -> None:
+    sh(repo, sys.executable, str(LG_BIN), "release")
 
 
 def hook(repo: pathlib.Path, tool: str = "Edit", event: str = "PostToolUse") -> None:
@@ -64,7 +71,7 @@ def run_tests(repo: pathlib.Path, actor: str = "agent") -> int:
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "LG_ACTOR")}
     return subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo,
                           env={**env, **ACTOR_ENV[actor]}, capture_output=True,
-                          text=True).returncode
+                          text=True, check=False).returncode
 
 
 def steps(repo: pathlib.Path, slug: str = "t1") -> list[dict[str, str]]:
@@ -87,9 +94,6 @@ def changed(facts: list[str]) -> set[str]:
 
 def no_results(repo: pathlib.Path) -> pathlib.Path:
     """Empty pytest results for the current work tree, and an empty trace, in ignored build/."""
-    sys.path.insert(0, str(CORE))
-    import gitstate
-
     build = repo / "build"
     build.mkdir(exist_ok=True)
     doc = {"tree": gitstate.worktree_tree(repo), "results": []}

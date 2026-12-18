@@ -4,7 +4,7 @@
 # Requires: git, python3, pytest, swipl (SWI-Prolog).
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-CORE=$(cd "$HERE/../../core" && pwd)
+CORE=$(cd "$HERE/../../src/logic_gate/core" && pwd)
 command -v swipl >/dev/null || { echo "swipl not found: install SWI-Prolog"; exit 2; }
 
 run_scenario() {

@@ -1,14 +1,14 @@
 """Claude Code hook (PostToolUse and PostToolUseFailure) that writes the logic-gate trace.
 
-It does nothing unless the session's work tree has a frozen task (see freeze.py).
+It does nothing unless the session's work tree has a frozen task (see lg freeze).
 Then it appends one `edit` step per file whose content changed since the last
 record, whatever tool changed it (Edit, Write, a Bash `sed -i`, ...). Test runs are
 not read from here: the conftest plugin records them with pytest's own exit status,
 so a piped `pytest | tail` cannot pass for green.
 
-Install by pointing both events at this file, from the logic-gate checkout (not a
-copy inside the gated repo, where the agent could edit it):
-    python3 /path/to/logic-gate/core/trace_hook.py
+Install by pointing both events at `lg hook`, which calls handle() and sets the herdr
+badge. Use the installed lg or the logic-gate checkout, not a copy inside the gated
+repo, where the agent could edit it.
 """
 import json
 import pathlib
