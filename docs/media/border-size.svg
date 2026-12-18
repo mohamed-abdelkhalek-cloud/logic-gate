@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" font-family="system-ui,-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" role="img" aria-label="Two changes with 12 tests each. The simple border is closely pinned. The complex border has wide gaps, and a bug slips through one.">
+  <defs><marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0392b"/></marker></defs>
+  <rect width="960" height="430" rx="12" fill="#fbfaf7"/>
+  <text x="235" y="48" font-size="17" font-weight="700" fill="#333" text-anchor="middle">Simple border</text>
+  <text x="235" y="70" fill="#555" text-anchor="middle">12 tests, small gaps</text>
+  <text x="690" y="48" font-size="17" font-weight="700" fill="#333" text-anchor="middle">Complex border</text>
+  <text x="690" y="70" fill="#555" text-anchor="middle">the same 12 tests, wide gaps and more corners</text>
+  <polygon points="150,170 290,150 330,245 250,320 140,290" fill="#e6f2e4" stroke="#2f6db5" stroke-width="3" stroke-dasharray="10 7"/>
+  <g fill="#2f6db5"><circle cx="174" cy="167" r="6"/><circle cx="223" cy="160" r="6"/><circle cx="271" cy="153" r="6"/><circle cx="302" cy="178" r="6"/><circle cx="321" cy="223" r="6"/><circle cx="312" cy="262" r="6"/><circle cx="276" cy="296" r="6"/><circle cx="237" cy="316" r="6"/><circle cx="189" cy="303" r="6"/><circle cx="142" cy="291" r="6"/><circle cx="144" cy="243" r="6"/><circle cx="148" cy="194" r="6"/></g>
+  <polygon points="520,120 640,150 700,95 850,120 820,205 895,270 800,345 715,290 630,350 500,320 565,230" fill="#e6f2e4" stroke="#2f6db5" stroke-width="3" stroke-dasharray="10 7"/>
+  <g fill="#2f6db5"><circle cx="570" cy="132" r="6"/><circle cx="663" cy="129" r="6"/><circle cx="752" cy="104" r="6"/><circle cx="849" cy="123" r="6"/><circle cx="832" cy="216" r="6"/><circle cx="879" cy="282" r="6"/><circle cx="798" cy="344" r="6"/><circle cx="712" cy="292" r="6"/><circle cx="627" cy="349" r="6"/><circle cx="527" cy="326" r="6"/><circle cx="544" cy="259" r="6"/><circle cx="540" cy="168" r="6"/></g>
+  <path d="M730 215 C780 195 830 170 910 152" fill="none" stroke="#c0392b" stroke-width="3.5" marker-end="url(#r)"/>
+  <text x="890" y="136" font-size="15" font-weight="700" fill="#c0392b">bug</text>
+  <text x="480" y="405" text-anchor="middle" fill="#555">Tests pin points on the border. Bugs slip through between them.</text>
+</svg>
