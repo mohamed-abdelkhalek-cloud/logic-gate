@@ -11,6 +11,10 @@ Agents working unattended can make CI green in ways nobody wanted: weakening a t
 1. **Before work starts:** approve a spec of about 30 lines of facts.
 2. **After work ends:** read a criterion → evidence table, and a list of violations if there are any.
 
+![lg on the demo task: spec frozen, tests red, code green, gate fails with 5 violations, criterion review, pass](docs/media/workflow.gif)
+
+*Output of `lg` on the demo task below. All tests pass at step 3, and the gate still fails at step 4. It lists 5 violations, not the 8 in the table, because here the tests were written first.*
+
 ## The demo in one picture
 
 Prompt: *"Add retry with exponential backoff to `fetch_scan()`. Max 3 attempts. Never retry on 4xx. Don't touch auth."*
@@ -76,6 +80,16 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
 
 To read the artifacts, `lg show | status | gate | watch | criterion <id>`. Under [herdr](https://herdr.dev), `herdr/` is a plugin with a live dashboard pane, a gate when the agent goes idle, an action that sends violations back to the agent, and clickable criterion links. The guide lists its keys and the sidebar badge.
+
+### What you see while the agent works
+
+`lg watch` is the live dashboard, and the pane that the herdr plugin opens beside your agent. Here three tests pass, but the agent skipped a criterion, edited the auth module and changed a constant:
+
+<img src="docs/media/dashboard-fail.png" width="720" alt="lg watch: ac3 has no test, ac4 and ac5 are broken, and the gate lists 5 violations">
+
+`lg criterion ac1` shows the tests behind one criterion. Under herdr, Ctrl+click the id to open it. The text says "max 3 attempts", but the second test asserts 5:
+
+<img src="docs/media/criterion.png" width="720" alt="lg criterion ac1: the code of both tests with their assertions marked">
 
 Full walkthrough and predicate reference: **[docs/guide.md](docs/guide.md)**.
 
