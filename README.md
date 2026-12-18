@@ -76,6 +76,10 @@ flowchart LR
 
 A solid border is checked exactly, by a rule over facts. The correctness border is dashed because tests only pin points on it: code can still slip between two tests.
 
+**If the border is hard to draw, the change is too big.** A complex border needs more tests to leave no gaps, has more corners where two constraints meet, and is harder to approve at a glance. Lines of code are not the measure: a rename across 200 files can have a simple border, and ten lines of auth code a complex one. Aim for 5–15 criteria, and split the task if you need more.
+
+<img src="docs/media/border-size.svg" width="760" alt="Two changes with 12 tests each: the simple border is closely pinned, the complex one has gaps that a bug slips through">
+
 - **`src/logic_gate/core/rules.pl`**: generic checks, reused unchanged for every task.
 - **`src/logic_gate/core/extract_facts.py`**: builds `facts.pl` from ground truth. The model never writes facts.
 - **`src/logic_gate/core/conftest.py`**: pytest plugin that records `@pytest.mark.criterion("acN")` tags and outcomes.
