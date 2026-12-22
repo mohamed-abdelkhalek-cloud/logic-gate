@@ -63,12 +63,16 @@ def write(repo: pathlib.Path, name: str, text: str, tool: str = "Write") -> None
     hook(repo, tool)
 
 
-ACTOR_ENV = {"agent": {"CLAUDECODE": "1"}, "user": {"LG_ACTOR": "user"}, "unknown": {}}
+# How each harness marks the commands it runs; "agy" is recorded as actor "agent".
+ACTOR_ENV = {"agent": {"CLAUDECODE": "1"}, "agy": {"ANTIGRAVITY_AGENT": "1"},
+             "user": {"LG_ACTOR": "user"}, "unknown": {}}
 
 
 def run_tests(repo: pathlib.Path, actor: str = "agent") -> int:
-    """pytest as `actor` would run it: Claude Code sets CLAUDECODE=1, lg sets LG_ACTOR."""
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "LG_ACTOR")}
+    """pytest as `actor` would run it: Claude Code sets CLAUDECODE=1, agy ANTIGRAVITY_AGENT=1,
+    lg sets LG_ACTOR."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CLAUDECODE", "ANTIGRAVITY_AGENT", "LG_ACTOR")}
     return subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo,
                           env={**env, **ACTOR_ENV[actor]}, capture_output=True,
                           text=True, check=False).returncode

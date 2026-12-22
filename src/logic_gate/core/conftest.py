@@ -8,8 +8,8 @@ When a logic-gate task is frozen in this work tree (lg freeze), each pytest
 session is also appended to the task trace as `run_tests pass|fail`, from pytest's
 own exit status (0 is pass; failures, errors, interrupts and "no tests" are fail),
 with the actor who ran it: $LG_ACTOR when set (lg sets "user"), else "agent" inside
-Claude Code ($CLAUDECODE=1), else "unknown". Files changed since the last record
-are appended first, so edits made in the same shell command keep their order.
+Claude Code ($CLAUDECODE) or agy ($ANTIGRAVITY_AGENT), else "unknown". Files changed
+since the last record are appended first, so edits made in the same shell command keep their order.
 
 With $LG_UNRECORDED=1 (lg's rerun of one criterion) the session writes no results and
 no trace step: a partial run must not replace the results of the full criterion run.
@@ -29,13 +29,17 @@ RESULTS: list[dict[str, object]] = []
 TREE: list[str] = []  # the work-tree id taken at session start
 
 
+# Set in the shell of a command the agent runs: Claude Code, Antigravity (agy).
+AGENT_ENV = ("CLAUDECODE", "ANTIGRAVITY_AGENT")
+
+
 def actor() -> str:
     explicit = os.environ.get("LG_ACTOR")
     if explicit is not None:
         if explicit not in gitstate.ACTORS:
             raise pytest.UsageError(f"LG_ACTOR={explicit!r}: want one of {gitstate.ACTORS}")
         return explicit
-    return "agent" if os.environ.get("CLAUDECODE") == "1" else "unknown"
+    return "agent" if any(os.environ.get(v) for v in AGENT_ENV) else "unknown"
 
 
 def repo_nodeid(item: pytest.Item) -> str:

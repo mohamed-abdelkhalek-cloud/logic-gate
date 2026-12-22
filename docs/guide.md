@@ -67,7 +67,7 @@ Guidelines:
 | `imports(Module, Imported)` | Python AST, including function-local imports. `from pkg import sub` records both `pkg` and `pkg.sub`. |
 | `const(Module, Name, Value)` | module-level UPPERCASE constants (AST) |
 | `step(N, Tool, Arg)` | Nth trace step: `edit` (hook) or `run_tests` (pytest) |
-| `run_by(N, Actor)` | who ran test step N: `agent` (inside Claude Code), `user` (`lg`) or `unknown`. Trace lines without an actor are `unknown`. |
+| `run_by(N, Actor)` | who ran test step N: `agent` (inside Claude Code or agy), `user` (`lg`) or `unknown`. Trace lines without an actor are `unknown`. |
 | `changed_since_tests(File)` | a file whose content differs from the work tree the tests ran on (`test_results.json`'s `tree`) |
 
 ### rules.pl (generic checks)
@@ -126,7 +126,7 @@ The trace is JSONL with one tool call per line:
 It must come from the harness, not from the model. Two writers append to `<git-dir>/logic-gate/<slug>/trace.jsonl` once `lg freeze <slug>` has marked a task active:
 
 - **`lg hook`** (Claude Code hook) appends one `edit` step per file whose content changed since the last record. It compares content snapshots of the work tree, so it catches edits made by any tool, including `sed -i` in a Bash call.
-- **`conftest.py`** (installed at the repo root) appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green. Edits made before the run in the same shell command are appended first. The step records the actor: `$LG_ACTOR` if set (`lg` sets `user`), else `agent` when `$CLAUDECODE=1`, else `unknown`.
+- **`conftest.py`** (installed at the repo root) appends `run_tests pass|fail` at the end of each pytest session, from pytest's own exit status. A piped `pytest | tail` cannot pass for green. Edits made before the run in the same shell command are appended first. The step records the actor: `$LG_ACTOR` if set (`lg` sets `user`), else `agent` when `$CLAUDECODE` (Claude Code) or `$ANTIGRAVITY_AGENT` (agy) is set, else `unknown`.
 
 The conftest also writes `build/test_results.json` as `{"tree": ..., "results": [...]}`. Each result has the test's name, its node id relative to the repo, its criteria and its outcome. `tree` is the git tree id of the whole work tree when the session started, built in a copy of the index so the real index is not touched. The extractor compares it with the work tree at gate time.
 
@@ -146,6 +146,17 @@ Register the hook in `~/.claude/settings.json`, from the logic-gate checkout or 
 ```
 
 The hook does nothing in a work tree with no active task. `PostToolUseFailure` matters because a Bash command that exits non-zero can still have changed files.
+
+For agy (Antigravity CLI), add a named hook to `~/.gemini/config/hooks.json`. agy fires `PostToolUse` also when a tool fails, so one event is enough. Its edit tools have other names (`write_to_file`, `edit_file`, `run_command`, ...), so match all tools: the hook only records files whose content changed.
+
+```json
+"logic-gate": {
+  "PostToolUse": [{"matcher": "*",
+                   "hooks": [{"type": "command", "command": "python3 /path/to/logic-gate/scripts/lg hook"}]}]
+}
+```
+
+`lg hook` prints `{}` because agy reads hook output as JSON. Link the skill with `ln -s /path/to/logic-gate/skills/logic-gate ~/.agents/skills/logic-gate`. The herdr plugin needs no change: herdr detects agy's idle state from the screen.
 
 The trace lives under the git dir, so it is out of the work tree and out of `git status`. An agent with shell access could still write there. The gate trusts the hook, not the agent, and the skill forbids touching `.git/logic-gate/`.
 
@@ -167,14 +178,14 @@ The trace lives under the git dir, so it is out of the work tree and out of `git
 | `lg watch [--once]` | Live dashboard, used as the herdr pane. It redraws when the trace, the results, the spec or the work tree change, and shows test freshness, each criterion's state from the current results, the last violations and the trace tail. Keys: `r` run the tests and gate, `g` gate, `s` send violations to the agent, `q` quit |
 | `lg criterion <id> [--once]` | Review one criterion: its text, then each test tagged with it in the last recorded run, with its outcome, place, change since freeze (new, changed, unchanged) and current code. `▸` marks the assertions. Keys: `1`-`9` open the test at its line in `$VISUAL` or `$EDITOR`, `d` diff the test files since the freeze, `r` rerun only these tests, arrows scroll, `q` close. With `--once` or in a pipe it prints and exits |
 | `lg release` | Stops tracing and clears the herdr badge |
-| `lg hook` | Claude Code hook: the trace hook, plus the herdr badge |
+| `lg hook` | Claude Code and agy hook: the trace hook, plus the herdr badge |
 | `lg herdr-event` | herdr plugin event: gate when the task's agent goes idle; toast on FAIL |
 | `lg herdr-action <name>` | herdr plugin actions: `dashboard`, `check` (the dashboard, running the tests and gate at once), `send-violations`, `open-criterion` |
 | `lg approve` | Run the tests (output in `last_tests.txt`), gate, then invoke hunk's `approve-commit` only on PASS |
 
 ### herdr setup
 
-1. Point the Claude Code hook at `python3 /path/to/logic-gate/scripts/lg hook` (see above). The first herdr agent pane that acts after a freeze owns the task's badge; others in the same work tree do not overwrite it.
+1. Point the Claude Code or agy hook at `python3 /path/to/logic-gate/scripts/lg hook` (see above). The first herdr agent pane that acts after a freeze owns the task's badge; others in the same work tree do not overwrite it.
 2. `herdr plugin link /path/to/logic-gate/herdr` (no build step: the manifest calls `scripts/lg` in the same checkout). The plugin has:
    - **Event** `pane.agent_status_changed`: when the badge owner goes idle or done, and the trace has a test run that the last verdict has not seen, `lg` gates and toasts on FAIL. It does not run tests: event time limits are not documented, and a stale result fails the gate anyway.
    - **Actions** `logic-gate.dashboard`, `logic-gate.check`, `logic-gate.send-violations`, `logic-gate.open-criterion`. The dashboard opens as a split on the focused pane's work tree. `check` opens it and runs the tests there, so long test runs stay visible.

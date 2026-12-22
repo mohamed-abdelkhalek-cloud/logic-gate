@@ -185,9 +185,9 @@ def test_old_results_format_is_refused(repo: pathlib.Path) -> None:
 
 def test_runs_record_who_ran_them(repo: pathlib.Path) -> None:
     freeze(repo)
-    for actor in ("agent", "user", "unknown"):
+    for actor in ("agent", "agy", "user", "unknown"):
         run_tests(repo, actor)
-    assert [s["actor"] for s in steps(repo)] == ["agent", "user", "unknown"]
+    assert [s["actor"] for s in steps(repo)] == ["agent", "agent", "user", "unknown"]
 
 
 def test_user_runs_do_not_stand_in_for_the_agent(repo: pathlib.Path) -> None:
