@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from helpers import CODE, LG_BIN, TEST, freeze, release, run_tests, steps, write
+from helpers import CODE, LG_BIN, TEST, freeze, release, run_tests, steps, trace, write
 
 Stub = tuple[dict[str, str], pathlib.Path]
 
@@ -163,6 +163,18 @@ def test_hook_outside_herdr_only_records(repo: pathlib.Path) -> None:
     res = lg(repo, "hook", stdin=json.dumps({"cwd": str(repo), "tool_name": "Edit"}))
     assert res.returncode == 0, res.stderr
     assert not (repo / ".git" / "logic-gate" / "t1" / "herdr_pane").exists()
+
+
+def test_hook_accepts_an_agy_payload_and_prints_json(repo: pathlib.Path) -> None:
+    """agy sends camelCase keys plus `cwd`, and parses the hook's stdout as JSON."""
+    freeze(repo)
+    (repo / "pkg" / "mod.py").write_text(CODE)
+    payload = {"cwd": str(repo), "hookEventName": "PostToolUse",
+               "toolCall": {"name": "write_to_file", "args": {}}}
+    res = lg(repo, "hook", stdin=json.dumps(payload))
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == {}
+    assert ("edit", "pkg/mod.py") in trace(repo)
 
 
 def test_idle_event_gates_once_and_toasts_on_fail(repo: pathlib.Path, herdr_stub: Stub) -> None:

@@ -92,7 +92,7 @@ What it does **not** check: whether the code is semantically correct. Tests and 
 ## Use it in your repo
 
 1. Install the tool from a checkout with `uv tool install <logic-gate>`, or call `<logic-gate>/scripts/lg` without installing anything. It needs Python 3.11+, git and SWI-Prolog. Then, in your repo, run `lg install` (local only: copies the gate to `verify/` and `conftest.py` to the root, and git-ignores both via `.git/info/exclude`). To commit it instead, copy the same files from `src/logic_gate/core/` by hand.
-2. Register `lg hook` as a Claude Code hook (see [the guide](docs/guide.md#capturing-the-agent-trace)).
+2. Register `lg hook` as a Claude Code or agy hook (see [the guide](docs/guide.md#capturing-the-agent-trace)).
 3. Write `verify/spec.pl` (see [`examples/retry-demo/base/verify/spec.pl`](examples/retry-demo/base/verify/spec.pl)) and freeze it: `lg freeze <slug> --src <your_src_dir>`.
 4. Tag tests: `@pytest.mark.criterion("ac1")`.
 5. After the agent finishes:
@@ -102,7 +102,7 @@ What it does **not** check: whether the code is semantically correct. Tests and 
    lg gate --run-tests   # runs the task's test command first, as the user
    ```
 
-To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
+To use the skill with Claude Code, copy `skills/logic-gate/` into `.claude/skills/`; with agy, into `~/.agents/skills/`. It slots in after grilling or spec skills (e.g. Matt Pocock's `/grill-me`, `/to-spec`, `/wayfinder`) and before `/tdd` or `/implement`.
 
 To read the artifacts, `lg show | status | gate | watch | criterion <id>`. Under [herdr](https://herdr.dev), `herdr/` is a plugin with a live dashboard pane, a gate when the agent goes idle, an action that sends violations back to the agent, and clickable criterion links. The guide lists its keys and the sidebar badge.
 
@@ -130,11 +130,12 @@ The package has no runtime dependencies, and `scripts/lg` must keep working unde
 
 ## Status
 
-Early prototype: Python-only extraction. The trace comes from a Claude Code hook plus the pytest plugin, and `lg install` sets up a repo without committing anything.
+Early prototype: Python-only extraction. The trace comes from a Claude Code or agy hook plus the pytest plugin, and `lg install` sets up a repo without committing anything.
 
 ## Roadmap
 
 - [x] Claude Code `PostToolUse` hook that writes the trace
+- [x] The same hook for agy (Antigravity CLI)
 - [ ] YAML spec front-end, compiled to Prolog facts
 - [ ] Language-agnostic extraction: tree-sitter, JUnit XML, lcov
 - [ ] Test-weakening detection (assertion count drops, deleted tests)

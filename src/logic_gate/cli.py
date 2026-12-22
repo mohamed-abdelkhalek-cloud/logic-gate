@@ -10,7 +10,7 @@
     lg criterion <id> [--once]              review one criterion: its tests' code and outcomes;
                                             keys 1-9 d r q (--once or a pipe: print only)
     lg release                              stop tracing and clear the herdr badge
-    lg hook                                 Claude Code hook: record the trace, update the badge
+    lg hook                                 agent hook (Claude Code, agy): trace + herdr badge
     lg herdr-event                          herdr plugin event: gate when the task's agent idles
     lg herdr-action <dashboard|check|send-violations|open-criterion>   herdr plugin actions
     lg approve                              run the tests and gate, then hunk's approve-commit
@@ -911,6 +911,7 @@ def cmd_freeze(args: argparse.Namespace) -> int:
 
 def cmd_hook(args: argparse.Namespace) -> int:
     recorded = trace_hook.handle(json.load(sys.stdin))
+    print("{}")  # agy parses hook stdout as JSON; Claude Code accepts an empty object
     pane = os.environ.get("HERDR_PANE_ID")
     if recorded is None or pane is None or "HERDR_BIN_PATH" not in os.environ:
         return 0

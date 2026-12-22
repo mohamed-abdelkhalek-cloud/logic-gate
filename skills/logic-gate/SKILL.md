@@ -18,7 +18,7 @@ Two modes. Check which one the repo uses before step 4: local mode if `verify/` 
 - **Local mode** (nothing committed or pushed): run `lg install` in the repo. It copies the rules and the extractor into `verify/` and `conftest.py` to the repo root, and lists both in the clone's `.git/info/exclude`. Re-run it to update the copies, but not while a task is frozen.
 - **Committed mode**: copy `<logic-gate>/src/logic_gate/core/{rules.pl,run.pl,extract_facts.py,gitstate.py}` into `verify/`, and `conftest.py` from the same place to the repo root (or merge its hooks into your existing conftest).
 
-Either way, the trace comes from `lg hook`, registered from the logic-gate checkout or the installed tool (never a copy in the gated repo) as a Claude Code `PostToolUse` and `PostToolUseFailure` hook with matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`. Under herdr it also sets the `$gate` sidebar token. If the hook is not registered, stop and say so: without it the TDD checks have no evidence.
+Either way, the trace comes from `lg hook`, registered from the logic-gate checkout or the installed tool (never a copy in the gated repo) as a Claude Code `PostToolUse` and `PostToolUseFailure` hook with matcher `Edit|Write|MultiEdit|NotebookEdit|Bash`. In agy it is a `PostToolUse` hook with matcher `*` in `~/.gemini/config/hooks.json`. Under herdr it also sets the `$gate` sidebar token. If the hook is not registered, stop and say so: without it the TDD checks have no evidence.
 
 ## Vocabulary (the spec may use ONLY these facts)
 
